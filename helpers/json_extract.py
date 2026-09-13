@@ -21,6 +21,7 @@ Usage::
 
     # List top-level keys only (structure preview)
     python .claude/helpers/json_extract.py <file> --keys
+    python .claude/helpers/json_extract.py <file> --list-keys
 """
 
 from __future__ import annotations
@@ -149,7 +150,13 @@ def main() -> None:
     parser.add_argument("file", help="Path to the JSON file to query")
     parser.add_argument("key", nargs="?", default=None, help="Key or dotted path to extract (e.g. 'module.name')")
     parser.add_argument("--grep", dest="grep_pattern", help="Substring search across top-level keys")
-    parser.add_argument("--keys", action="store_true", help="List top-level keys only")
+    parser.add_argument(
+        "--keys",
+        "--list-keys",
+        action="store_true",
+        dest="keys",
+        help="List top-level keys only",
+    )
     parser.add_argument("--raw", action="store_true",
                         help="Disable workspace envelope unwrapping (query the envelope itself)")
     args = safe_parse_args(parser)

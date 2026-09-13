@@ -48,6 +48,30 @@ class CommandValidationResult:
     def add_warning(self, msg: str) -> None:
         self.warnings.append(msg)
 
+    def json_safe_resolved(self) -> dict[str, Any]:
+        """Return ``resolved`` with ``FunctionRecord`` values reduced to identity dicts.
+
+        In-process callers still see ``resolved["function"]`` as a
+        ``FunctionRecord``. CLI ``--json`` and human-readable dumps must
+        not serialize decompiled or assembly bodies.
+        """
+        return _json_safe_value(self.resolved)
+
+
+def _json_safe_value(value: Any) -> Any:
+    """Convert validation ``resolved`` values into JSON-serializable forms."""
+    from .individual_analysis_db.records import FunctionRecord
+
+    if isinstance(value, FunctionRecord):
+        return value.to_identity_dict()
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_value(item) for item in value]
+    return value
+
 
 def validate_module(
     module_name: str,
@@ -111,7 +135,9 @@ def validate_function_arg(
 
     *function_ref* can be a function name or a numeric ID string.
     On success, ``result.resolved["function"]`` contains the resolved
-    ``FunctionRecord`` and ``result.resolved["function_id"]`` the numeric ID.
+    ``FunctionRecord`` (library callers) plus ``function_id`` /
+    ``function_name``. CLI ``--json`` emits ``json_safe_resolved()``,
+    which replaces the record with ``FunctionRecord.to_identity_dict()``.
     """
     from .individual_analysis_db import open_individual_analysis_db
     from .function_resolver import resolve_function

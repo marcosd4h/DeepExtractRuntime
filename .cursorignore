@@ -1,8 +1,14 @@
 # Ephemeral directories excluded from Cursor AI features.
 # Paths are relative to .claude/. For watcher/explorer exclusions
 # see .vscode/settings.json at the workspace root.
+#
+# workspace/ run dirs stay ignored (large results.json). Re-include
+# explain_out.json so /explain can Read the handoff file the command
+# writes. gitignore-style: a parent-dir ignore cannot be negated, so
+# ignore contents with workspace/* and un-ignore the handoff file.
 
-workspace/
+workspace/*
+!workspace/explain_out.json
 cache/
 hooks/scratchpads/
 agents/*/state/

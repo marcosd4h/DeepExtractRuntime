@@ -8,7 +8,10 @@ validate_command_args() dispatcher.
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,6 +25,45 @@ from helpers.command_validation import (
     validate_module,
 )
 from helpers.errors import ErrorCode
+from helpers.individual_analysis_db.records import FunctionRecord
+
+_VALIDATE_CLI = Path(__file__).resolve().parents[1] / "helpers" / "validate_command_args.py"
+
+
+def _tracking_workspace(tmp_path: Path, sample_db: Path, file_name: str = "test.dll") -> Path:
+    """Build a tiny extraction root that resolves *file_name* to *sample_db*."""
+    dbs = tmp_path / "extracted_dbs"
+    dbs.mkdir()
+    db_name = "test_dll_abc123.db"
+    shutil.copy2(sample_db, dbs / db_name)
+    tracking = dbs / "analyzed_files.db"
+    conn = sqlite3.connect(tracking)
+    conn.execute("""
+        CREATE TABLE analyzed_files (
+            file_path TEXT PRIMARY KEY,
+            base_dir TEXT,
+            file_name TEXT,
+            file_extension TEXT,
+            md5_hash TEXT,
+            sha256_hash TEXT,
+            analysis_db_path TEXT,
+            status TEXT,
+            analysis_flags TEXT,
+            analysis_start_timestamp TEXT,
+            analysis_completion_timestamp TEXT
+        )
+    """)
+    conn.execute(
+        """
+        INSERT INTO analyzed_files
+            (file_path, file_name, file_extension, analysis_db_path, status)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (f"C:\\Windows\\System32\\{file_name}", file_name, ".dll", db_name, "COMPLETE"),
+    )
+    conn.commit()
+    conn.close()
+    return tmp_path
 
 
 # ===================================================================
@@ -115,6 +157,14 @@ class TestValidateFunctionArg:
         assert r.ok is True
         assert r.resolved["function_name"] == "DllMain"
         assert r.resolved["function_id"] == 1
+        assert isinstance(r.resolved["function"], FunctionRecord)
+        safe = r.json_safe_resolved()
+        assert isinstance(safe["function"], dict)
+        assert safe["function"]["function_name"] == "DllMain"
+        assert safe["function"]["function_id"] == 1
+        assert "decompiled_code" not in safe["function"]
+        assert "assembly_code" not in safe["function"]
+        json.dumps(safe)
 
     def test_valid_function_id(self, sample_db):
         r = validate_function_arg(str(sample_db), "1")
@@ -432,3 +482,37 @@ class TestCommandPreflight:
 
         assert "missing.dll" in captured["message"]
         assert captured["code"] == ErrorCode.NOT_FOUND
+
+
+class TestValidateCommandArgsCliJson:
+    """CLI --json must not crash when resolved contains a FunctionRecord."""
+
+    def test_explain_json_serializes_function_identity(self, sample_db, tmp_path):
+        workspace = _tracking_workspace(tmp_path, sample_db)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(_VALIDATE_CLI),
+                "explain",
+                "--module",
+                "test.dll",
+                "--function",
+                "DllMain",
+                "--workspace-root",
+                str(workspace),
+                "--json",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        data = json.loads(proc.stdout)
+        assert data["status"] == "ok"
+        assert data["ok"] is True
+        func = data["resolved"]["function"]
+        assert isinstance(func, dict)
+        assert func["function_name"] == "DllMain"
+        assert func["function_id"] == 1
+        assert "decompiled_code" not in func
+        assert data["resolved"]["function_id"] == 1
+        assert data["module_name"] == "test.dll"

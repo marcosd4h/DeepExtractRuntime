@@ -37,6 +37,14 @@ class TestEnvelopeUnwrapping:
         parsed = json.loads(out)
         assert parsed == {"nodes": 100}
 
+    def test_list_keys_alias(self, tmp_path):
+        f = tmp_path / "data.json"
+        f.write_text(json.dumps({"alpha": 1, "beta": 2}))
+        rc, out, _ = _run(str(f), "--list-keys")
+        assert rc == 0
+        parsed = json.loads(out)
+        assert parsed["keys"] == ["alpha", "beta"]
+
     def test_unwraps_for_keys_mode(self, tmp_path):
         data = {
             "output_type": "json",

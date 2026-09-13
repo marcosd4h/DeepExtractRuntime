@@ -117,6 +117,7 @@ def main(argv: list[str] | None = None) -> int:
             if warning.startswith("Unknown command"):
                 print(f"Warning: known commands: {_public_command_list()}", file=sys.stderr)
 
+    safe_resolved = result.json_safe_resolved()
     payload = {
         "status": "ok" if result.ok else "error",
         "ok": result.ok,
@@ -124,9 +125,9 @@ def main(argv: list[str] | None = None) -> int:
         "errors": result.errors,
         "error_codes": result.error_codes,
         "warnings": result.warnings,
-        "resolved": result.resolved,
-        "db_path": result.resolved.get("db_path"),
-        "module_name": result.resolved.get("module_name"),
+        "resolved": safe_resolved,
+        "db_path": safe_resolved.get("db_path"),
+        "module_name": safe_resolved.get("module_name"),
     }
 
     if not result.ok:
@@ -144,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         emit_json(payload)
     else:
         print(f"ok={result.ok}")
-        for key, value in result.resolved.items():
+        for key, value in safe_resolved.items():
             print(f"{key}={value}")
     return 0
 

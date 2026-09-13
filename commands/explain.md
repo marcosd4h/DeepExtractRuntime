@@ -53,8 +53,12 @@ If validation fails, report the errors and stop. On success, use `result.resolve
        --depth <N> --no-assembly --output-file .claude/workspace/explain_out.json
 
    # Then read the output file before synthesizing:
-   # Use the Read tool on .claude/workspace/explain_out.json (chunked if large)
+   # Use the Read tool on .claude/workspace/explain_out.json (chunked if large).
+   # That filename is excepted from .claude/.cursorignore; other workspace/
+   # run-dir files stay ignored -- use json_extract.py for those.
    # The callee_details array contains all callee code at every depth level
+   # Fallback if Read is blocked:
+   # python .claude/helpers/json_extract.py .claude/workspace/explain_out.json --keys
 
    # By function ID (from lookup)
    python .claude/agents/re-analyst/scripts/explain_function.py <db_path> --id <function_id> \

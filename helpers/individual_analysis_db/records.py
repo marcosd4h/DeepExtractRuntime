@@ -145,6 +145,22 @@ class FunctionRecord:
     # v3-migrated (column present but NULL; sequential id is not an EA).
     function_address_column_present: bool = False
 
+    def to_identity_dict(self) -> dict[str, Any]:
+        """JSON-safe identity fields only -- never code bodies or xref blobs.
+
+        Used by CLI ``--json`` dumps of command validation. Including
+        ``decompiled_code`` / ``assembly_code`` would make stdout huge and
+        can crash ``json.dump`` mid-document if a raw record is nested.
+        """
+        return {
+            "function_id": self.function_id,
+            "function_name": self.function_name,
+            "function_signature": self.function_signature,
+            "function_signature_extended": self.function_signature_extended,
+            "mangled_name": self.mangled_name,
+            "function_address": self.function_address,
+        }
+
     @cached_property
     def start_address(self) -> Optional[int]:
         """The function's start address across schema versions.

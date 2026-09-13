@@ -412,10 +412,11 @@ Pre-execution validation for slash command arguments.
   - Fields: `ok`, `errors`, `error_codes`, `warnings`, `resolved`
   - `add_error(msg: str, code: ErrorCode | str)` -> None
   - `add_warning(msg: str)` -> None
+  - `json_safe_resolved()` -> dict — `resolved` with `FunctionRecord` values replaced by `to_identity_dict()` (no code bodies). CLI `--json` uses this.
 - `validate_module(module_name: str, workspace_root: Path | None = None, *, allow_code_only: bool = False)` -> CommandValidationResult
   - Validates module existence and DB accessibility. On success, `result.resolved["db_path"]` contains the absolute DB path.
 - `validate_function_arg(db_path: str, function_ref: str)` -> CommandValidationResult
-  - Validates that a function reference resolves in the given DB. On success, `result.resolved["function"]` contains the resolved record.
+  - Validates that a function reference resolves in the given DB. On success, `result.resolved["function"]` is the `FunctionRecord` (library) plus `function_id` / `function_name`.
 - `validate_depth_param(value: Any, max_depth: int = 20)` -> CommandValidationResult
   - Validates a depth parameter is a positive integer within bounds.
 - `validate_command_args(command_name: str, args: dict[str, Any], workspace_root: Path | None = None)` -> CommandValidationResult

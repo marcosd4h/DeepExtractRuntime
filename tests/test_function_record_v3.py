@@ -1,5 +1,6 @@
 """P3: FunctionRecord v3 identity and start_address."""
 
+import json
 import sqlite3
 from pathlib import Path
 
@@ -55,6 +56,21 @@ def _base_kwargs(**overrides):
     )
     data.update(overrides)
     return data
+
+
+def test_to_identity_dict_omits_code_bodies():
+    rec = FunctionRecord(**_base_kwargs(
+        decompiled_code="void DriverEntry() {}",
+        assembly_code="ret",
+        function_address=0x140001000,
+    ))
+    identity = rec.to_identity_dict()
+    assert identity["function_id"] == 1
+    assert identity["function_name"] == "DriverEntry"
+    assert identity["function_address"] == 0x140001000
+    assert "decompiled_code" not in identity
+    assert "assembly_code" not in identity
+    json.dumps(identity)
 
 
 def test_existing_constructor_without_v3_fields():
