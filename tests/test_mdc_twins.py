@@ -1,14 +1,30 @@
-"""Committed .cursor/rules/*.mdc twins must preserve frontmatter contracts."""
+"""Committed .cursor/rules/*.mdc twins must preserve frontmatter contracts.
+
+Twins live next to the runtime in a source checkout (``<repo>/.cursor/rules``).
+An installed overlay copies them to the extraction root
+(``<extraction>/.cursor/rules``), not ``.claude/.cursor/``. Skip when neither
+tree has ``*.mdc`` files.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 RULES = REPO / "rules"
-MDC = REPO / ".cursor" / "rules"
+
+
+def _mdc_dir() -> Path | None:
+    for candidate in (REPO / ".cursor" / "rules", REPO.parent / ".cursor" / "rules"):
+        if candidate.is_dir() and any(candidate.glob("*.mdc")):
+            return candidate
+    return None
+
+
+MDC = _mdc_dir()
 
 
 def _split_frontmatter(text: str) -> tuple[dict, str]:
@@ -22,7 +38,9 @@ def _split_frontmatter(text: str) -> tuple[dict, str]:
     return meta, body
 
 
+@pytest.mark.skipif(MDC is None, reason="no .cursor/rules/*.mdc twins in overlay or extraction root")
 def test_every_rule_has_mdc_twin():
+    assert MDC is not None
     md_files = sorted(p for p in RULES.glob("*.md"))
     assert md_files
     for md in md_files:

@@ -1,6 +1,11 @@
 """Live read of C:\\tools\\extractions\\wesp_insider via this repo's helpers.
 
-Skipped when the extraction is absent. Never writes extraction DBs.
+Skipped when that extraction is absent. Never writes extraction DBs.
+
+Isolation is path-based. An installed overlay may sit inside another
+extraction that also has wesp.sys -- name overlap is legal. Results from
+``--workspace-root`` must stay under the detached tree. No-arg discovery
+must not resolve *into* wesp_insider unless the auto-root *is* that tree.
 """
 
 from __future__ import annotations
@@ -13,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from helpers.assembly_prefix import has_ea_prefix
-from helpers.db_paths import resolve_module_db
+from helpers.db_paths import _auto_workspace_root, resolve_module_db
 from helpers.extract_payload import EXTRACT_ROW_KEYS, function_record_to_extract_dict
 from helpers.function_index import (
     list_extracted_modules,
@@ -21,6 +26,7 @@ from helpers.function_index import (
     load_function_index_for_db,
     lookup_function,
     resolve_function_file,
+    resolve_module_dir,
 )
 from helpers.health_check import check_analysis_dbs, check_extraction_data, check_function_indexes
 from helpers.individual_analysis_db import IMPORT_ROW_KEYS, open_individual_analysis_db
@@ -61,6 +67,22 @@ def _run(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _overlay_root() -> Path:
+    return _auto_workspace_root().resolve()
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _overlay_has_wesp() -> bool:
+    return (_overlay_root() / "extracted_code" / "wesp_sys").is_dir()
+
+
 def test_list_extracted_modules_matches_code_dirs():
     modules = list_extracted_modules(EXTRACTION)
     code_dirs = sorted(
@@ -70,7 +92,16 @@ def test_list_extracted_modules_matches_code_dirs():
     assert set(modules) == set(code_dirs)
     assert "wesp_sys" in modules
     overlay = list_extracted_modules()
-    assert "wesp_sys" not in overlay
+    # Name overlap is legal: an installed overlay may sit on another extraction
+    # that also has wesp.sys. Isolation is path-based, not name-based.
+    if _overlay_root() == EXTRACTION.resolve():
+        assert "wesp_sys" in overlay
+        return
+    overlay_wesp = resolve_module_dir("wesp_sys")
+    if overlay_wesp is not None:
+        assert not _is_under(overlay_wesp, EXTRACTION)
+    else:
+        assert "wesp_sys" not in overlay
 
 
 @pytest.mark.parametrize("db_path", _analysis_dbs() if TRACKING.is_file() else [])
@@ -173,10 +204,20 @@ def test_find_cli_workspace_root_and_db():
     )
 
     alone = _run(FIND_CLI, "--module", "wesp.sys", "--json")
-    if alone.returncode == 0:
+    overlay_root = _overlay_root()
+    if overlay_root == EXTRACTION.resolve():
+        assert alone.returncode == 0, alone.stderr
+        names = [m.get("file_name") for m in json.loads(alone.stdout).get("modules", [])]
+        assert "wesp.sys" in names
+    elif alone.returncode == 0:
         body = json.loads(alone.stdout)
         names = [m.get("file_name") for m in body.get("modules", [])]
-        assert "wesp.sys" not in names
+        # Overlay auto-root may itself be an extraction with wesp.sys. Only
+        # fail when this checkout has no such module (source-checkout isolation).
+        if not _overlay_has_wesp():
+            assert "wesp.sys" not in names
+    elif _overlay_has_wesp():
+        raise AssertionError(f"overlay has wesp.sys but find --module failed: {alone.stderr}")
 
 
 def test_extract_list_lookup_search_cli():
@@ -208,8 +249,14 @@ def test_extract_list_lookup_search_cli():
     lookup_data = json.loads(lookup.stdout)
     modules = {r["module"] for r in lookup_data["results"]}
     assert "wesp_sys" in modules
-    repo_modules = set(list_extracted_modules())
-    assert modules.isdisjoint(repo_modules)
+    overlay_root = _overlay_root()
+    for row in lookup_data["results"]:
+        file_path = row.get("file_path")
+        assert file_path, row
+        resolved = Path(file_path)
+        assert _is_under(resolved, EXTRACTION), file_path
+        if overlay_root != EXTRACTION.resolve():
+            assert not _is_under(resolved, overlay_root), file_path
 
     resolve = _run(
         RESOLVE_CLI, "DriverEntry", "--json", "--workspace-root", str(EXTRACTION),

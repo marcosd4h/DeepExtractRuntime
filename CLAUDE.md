@@ -85,6 +85,7 @@ Read the relevant doc **on demand** -- don't front-load this context.
 | Run headless/batch analysis pipelines   | `docs/pipeline_guide.md`                      |
 | Parse `file_info.json`                  | `docs/file_info_format_reference.md`          |
 | Parse `function_index.json`             | `docs/function_index_format_reference.md`     |
+| Extractor CLI / invocation acceptance   | `docs/plans/extractor-cli-and-invocation-port.md` |
 | Parse `module_profile.json`             | `docs/module_profile_format_reference.md`     |
 | Optimize for large modules              | `docs/performance_guide.md`                   |
 | Debug workspace issues                  | `docs/troubleshooting.md`                     |

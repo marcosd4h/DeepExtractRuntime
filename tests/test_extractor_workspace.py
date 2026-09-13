@@ -137,6 +137,7 @@ def test_resolve_function_batch_workspace_root(tmp_path):
     assert result["unresolved_names"] == ["Missing"]
     assert "functions" in result
     assert "by_function_id" in result
+    assert result.get("ambiguous_names") == []
 
 
 def test_resolve_function_file_workspace_root(tmp_path):
@@ -262,6 +263,56 @@ def test_lookup_from_file_emit_json_skip_library_defaults_off(tmp_path):
     assert data.get("skipped_library", 0) == 0
     found = {f["function_name"] for f in data["functions"]}
     assert found == {"OnlyHere", "WilFoo"}
+    assert data.get("ambiguous_names") == []
+    assert data["functions"][0]["module"] == "other_mod"
+
+
+def test_lookup_from_file_reports_ambiguous_modules(tmp_path):
+    root = _tmp_extraction(tmp_path)
+    second = tmp_path / "extracted_code" / "alt_mod"
+    second.mkdir()
+    (second / "function_index.json").write_text(
+        json.dumps({
+            "OnlyHere": {
+                "function_id": 3,
+                "files": ["alt.cpp"],
+                "has_decompiled": True,
+                "has_assembly": False,
+            },
+        }),
+        encoding="utf-8",
+    )
+    names = tmp_path / "names.txt"
+    names.write_text("OnlyHere\n", encoding="utf-8")
+    all_mods = _run_cli(
+        LOOKUP_CLI,
+        "--from-file",
+        str(names),
+        "--json",
+        "--workspace-root",
+        str(root),
+    )
+    assert all_mods.returncode == 0, all_mods.stderr
+    data = json.loads(all_mods.stdout)
+    assert data["ambiguous_names"] == ["OnlyHere"]
+    assert set(data["functions"][0]["candidate_modules"]) == {"alt_mod", "other_mod"}
+    assert data["functions"][0]["module"] in {"alt_mod", "other_mod"}
+
+    pinned = _run_cli(
+        LOOKUP_CLI,
+        "--from-file",
+        str(names),
+        "--json",
+        "--module",
+        "other_mod",
+        "--workspace-root",
+        str(root),
+    )
+    assert pinned.returncode == 0, pinned.stderr
+    pinned_data = json.loads(pinned.stdout)
+    assert pinned_data["ambiguous_names"] == []
+    assert pinned_data["functions"][0]["module"] == "other_mod"
+    assert "candidate_modules" not in pinned_data["functions"][0]
 
 
 def test_lookup_cli_workspace_root_without_module(tmp_path):

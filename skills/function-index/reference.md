@@ -220,10 +220,12 @@ resolve_module_dir("appinfo_dll")   # also works
 | `--regex` | flag | Treat `--search` as regex pattern |
 | `--module` | string | Restrict to one module (name alias only; does not select a workspace) |
 | `--app-only` | flag | Exclude library boilerplate |
-| `--from-file` | path | Batch of names. **Requires `--json`**; writes via `emit_json` |
+| `--from-file` | path | Batch of names. **Requires `--json`**; writes via `emit_json`. Combine with `--module` to pin a binary when a name is shared. |
 | `--skip-library` | flag | Skip library-tagged entries in `--from-file` (defaults **off**) |
 | `--workspace-root` | path | Extraction root. Required for a detached tree |
 | `--json` | flag | JSON output |
+
+`--from-file --json` includes `ambiguous_names` (names found in more than one module) and, on those rows, `candidate_modules`. The first match is still the chosen `module`.
 
 ### index_functions.py
 

@@ -6,6 +6,8 @@ Usage:
     python lookup_function.py <function_name> --module appinfo_dll
     python lookup_function.py --search <pattern>
     python lookup_function.py --search <pattern> --module appinfo.dll
+    python lookup_function.py --from-file names.txt --json
+    python lookup_function.py --from-file names.txt --json --module wesp.sys
 
 Examples:
     # Exact lookup across all modules

@@ -211,13 +211,13 @@ python .claude/skills/map-attack-surface/scripts/generate_entrypoints_json.py <d
 
 ```bash
 # Trace the call chain from the entry point
-python .claude/skills/callgraph-tracer/scripts/chain_analysis.py <db_path> <function> --depth 3
+python .claude/skills/callgraph-tracer/scripts/chain_analysis.py <db_path> --function <name> --depth 3 --json
 
 # Classify what the function does
-python .claude/skills/classify-functions/scripts/classify_function.py <db_path> <function>
+python .claude/skills/classify-functions/scripts/classify_function.py <db_path> --function <name> --json
 
-# Lift the function for manual review
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> <function>
+# Extract decompiled_code + assembly_code (wrong names `decompiled` / `assembly` come back empty)
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --function <name> --json
 ```
 
 ### Workflow 2: "Find hidden entry points beyond exports"

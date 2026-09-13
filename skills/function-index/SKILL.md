@@ -82,7 +82,11 @@ python .claude/skills/function-index/scripts/lookup_function.py --search "Check"
 
 # Batch from a file (--from-file requires --json; --skip-library defaults off)
 python .claude/skills/function-index/scripts/lookup_function.py --from-file names.txt --json
+# Pin the module when a name exists in more than one binary
+python .claude/skills/function-index/scripts/lookup_function.py --from-file names.txt --json --module wesp.sys
 ```
+
+`--from-file --json` emits `{status, functions, unresolved_names, by_function_id, ambiguous_names}`. Each row includes `module`. When the same name hits multiple modules, the first match is used and the row adds `candidate_modules`; the name is listed in `ambiguous_names`. Pass `--module` to pick one.
 
 `--json` exact lookup emits `{status, results: [...]}`. Each result's `function_id` is **DB-authoritative** (or `null` when the name is missing/ambiguous). After lookup, extract with `extract_function_data.py <db_path> --id <N> --json`. Do not reuse a stale index ID.
 

@@ -52,6 +52,7 @@ The index maps each function name to the generated `.cpp` file(s) containing it,
   - `ETW/TraceLogging` — TraceLogging and ETW helpers (`_tlgWrite`, `TraceLoggingCorrelationVector::`)
   - `null` — No library match (treat as application code)
 - **`function_id`**: Integer primary key from `functions.function_id`. On v3-fresh DBs this is a sequential id (`1..N`) and is **not** a start address; use `FunctionRecord.start_address` / `function_address` for the EA. On v1, `function_id` **is** the start EA.
+- **Lookup vs index `function_id`:** The on-disk index value can be stale after a re-extract. `lookup_function.py`, `lookup_function()`, and `apply_db_function_ids()` overwrite `function_id` with the **DB-authoritative** id from the analysis database (or `null` when the name is missing or ambiguous). After a name hit, extract with `extract_function_data.py <db_path> --id <N> --json`. Do not treat the raw index id as ground truth. `apply_db_function_ids` resolves the module DB itself and does not read `db_path` off index entries.
 - **`has_decompiled`**: Boolean flag. `true` means valid decompiled output was available and the function was emitted to a `.cpp` file; `false` means decompilation failed or was unavailable.
 - **`has_assembly`**: Boolean flag. `true` means `functions.assembly_code` was present for this function; `false` means no assembly listing was stored.
 

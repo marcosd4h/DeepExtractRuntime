@@ -2,6 +2,18 @@
 
 Detailed reference for xref formats, graph algorithms, cross-module resolution, and helper module APIs.
 
+## CLI function targeting
+
+Scripts that start from a named function take `--function <name>` or `--id <N>`:
+
+```bash
+python .claude/skills/callgraph-tracer/scripts/chain_analysis.py <db_path> --function <name> --depth 3 --json
+python .claude/skills/callgraph-tracer/scripts/generate_diagram.py <db_path> --function <name> --depth 2
+python .claude/skills/callgraph-tracer/scripts/analyze_detailed_xrefs.py <db_path> --function <name> --json
+```
+
+Prefer `--function` over a bare positional name. After a name lookup, extract or trace with `--id`.
+
 ---
 
 ## Xref Field Formats

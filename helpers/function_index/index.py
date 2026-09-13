@@ -692,6 +692,7 @@ def resolve_function_batch(
     resolved: list[dict[str, Any]] = []
     unresolved: list[str] = []
     skipped_library = 0
+    ambiguous_names: list[str] = []
 
     modules = [module_name] if module_name else list_extracted_modules(workspace_root)
     indexes: dict[str, dict[str, dict[str, Any]]] = {}
@@ -722,18 +723,25 @@ def resolve_function_batch(
         }
 
     for name in function_names:
-        found = False
+        matches: list[tuple[str, dict[str, Any]]] = []
         for mod, idx in indexes.items():
             if name in idx:
-                entry = idx[name]
+                matches.append((mod, idx[name]))
+        if matches:
+            usable: list[tuple[str, dict[str, Any]]] = []
+            for mod, entry in matches:
                 if skip_library and entry.get("library") is not None:
                     skipped_library += 1
-                    found = True
-                    break
-                resolved.append(_build_entry(name, mod, entry))
-                found = True
-                break
-        if found:
+                    continue
+                usable.append((mod, entry))
+            if not usable:
+                continue
+            mod, entry = usable[0]
+            built = _build_entry(name, mod, entry)
+            if len(usable) > 1:
+                built["candidate_modules"] = [m for m, _ in usable]
+                ambiguous_names.append(name)
+            resolved.append(built)
             continue
 
         if short_name_fallback and "::" in name:
@@ -770,6 +778,7 @@ def resolve_function_batch(
         "functions": resolved,
         "unresolved_names": unresolved,
         "by_function_id": by_function_id,
+        "ambiguous_names": ambiguous_names,
     }
 
 
