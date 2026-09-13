@@ -73,31 +73,20 @@ def extract_function_data(db_path: str, function_ids: list[int]) -> dict:
                     results[fid] = {"error": f"Function ID {fid} not found", "code": "NOT_FOUND"}
                     continue
 
-                outbound = parse_json_safe(func.simple_outbound_xrefs) or []
-                inbound = parse_json_safe(func.simple_inbound_xrefs) or []
-                strings = parse_json_safe(func.string_literals) or []
-                vtables = parse_json_safe(func.vtable_contexts) or []
-                globals_acc = parse_json_safe(func.global_var_accesses) or []
-                stack = parse_json_safe(func.stack_frame)
-                loops = parse_json_safe(func.loop_analysis)
+                from helpers.extract_payload import function_record_to_extract_dict
 
-                results[fid] = {
-                    "function_id": fid,
-                    "function_name": func.function_name,
-                    "function_signature": func.function_signature,
-                    "function_signature_extended": func.function_signature_extended,
-                    "mangled_name": func.mangled_name,
-                    "decompiled_code": func.decompiled_code,
-                    "assembly_code": func.assembly_code,
-                    "string_literals": strings,
-                    "outbound_xrefs": outbound,
-                    "inbound_xrefs": inbound,
-                    "vtable_contexts": vtables,
-                    "global_var_accesses": globals_acc,
-                    "stack_frame": stack,
-                    "loop_analysis": loops,
-                    "module_name": module_name,
-                }
+                row = function_record_to_extract_dict(func, strip_has_canary=False)
+                for key in (
+                    "string_literals",
+                    "outbound_xrefs",
+                    "inbound_xrefs",
+                    "vtable_contexts",
+                    "global_var_accesses",
+                ):
+                    if row.get(key) is None:
+                        row[key] = []
+                row["module_name"] = module_name
+                results[fid] = row
 
     return results
 

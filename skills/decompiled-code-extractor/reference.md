@@ -25,6 +25,12 @@ Every function extracted from an analysis DB is represented as a `FunctionRecord
 | `loop_analysis` | JSON | Loop count, complexity, nesting depth |
 | `analysis_errors` | JSON | Any errors encountered during extraction |
 | `created_at` | str | Timestamp of extraction |
+| `function_address` | int or None | v3-fresh start EA; `None` on v1 or v3-migrated NULL |
+| `function_end_address` | int or None | v3 end EA |
+| `function_size` | int or None | v3 size in bytes |
+| `function_flags` | int or None | v3 IDA flags |
+| `function_address_column_present` | bool | `True` when the `functions` table has a `function_address` column |
+| `start_address` | int or None | Property: v3 `function_address`, or v1 `function_id`, or `None` when the v3 column exists but is NULL. **Not** an extract `--json` key. |
 
 ### Parsed Properties
 
@@ -124,9 +130,12 @@ Xref types: `1` = internal call, `2` = jump/indirect, `3` = external import.
 | Argument | Type | Description |
 |----------|------|-------------|
 | `module_name` | positional (optional) | Module name to search for |
+| `--module` | string | Same as the positional name (alias only; does not select a workspace) |
 | `--ext` | string | Filter by file extension (e.g., `.dll`) |
 | `--list` | flag | List all analyzed modules |
-| `--json` | flag | JSON output mode |
+| `--workspace-root` | path | Extraction root (`extracted_code/` + `extracted_dbs/`). Required for a detached tree |
+| `--db` | path | Tracking DB (`analyzed_files.db`); also implies that extraction root |
+| `--json` | flag | JSON output mode (`emit_json_list("modules", [{file_name, file_extension, status, analysis_db_path}])`; no top-level `db_path`) |
 
 ### list_functions.py
 
@@ -146,5 +155,11 @@ Xref types: `1` = internal call, `2` = jump/indirect, `3` = external import.
 | `db_path` | positional | Path to analysis database |
 | `function_name` | positional (optional) | Function name to extract |
 | `--id` | int | Function ID to extract |
+| `--function` / `--name` | string | Function name to extract (preferred over positional) |
 | `--search` | string | Search pattern for function names |
+| `--slice` | START:END | 1-indexed inclusive line range for decompiled/assembly |
 | `--json` | flag | JSON output mode |
+
+Extract `--json` keys are `EXTRACT_ROW_KEYS` plus `status`, `db_path`, and
+optional `slice_applied`. FunctionRecord-only fields (`start_address`,
+`function_address_column_present`) are **not** extract JSON keys.

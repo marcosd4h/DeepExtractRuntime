@@ -9,12 +9,21 @@ Provides read-only access to per-binary analysis SQLite databases.
 
 - **IndividualAnalysisDB**(db_path: str)
   - `get_file_info()` -> FileInfoRecord
+  - `get_imports()` -> list[dict]  (flat PE import rows; v3 `imports` table or `file_info.imports` JSON)
+  - `get_globals()` -> list[dict]  (`name`, `address`, `size`, `section`, `writable`, `access_types`)
   - `get_function_by_id(func_id: int)` -> FunctionRecord
   - `get_function_by_name(name: str)` -> FunctionRecord
   - `search_functions(name_contains: str, limit: int = 50, offset: int = 0)` -> Page[FunctionRecord]
   - `get_all_functions(limit: int = 100, offset: int = 0)` -> Page[FunctionRecord]
 - **FunctionRecord**(dataclass)
-  - Fields: `id`, `name`, `mangled_name`, `signature`, `decompiled_code`, `assembly_code`, `inbound_xrefs`, `outbound_xrefs`, `strings`, `globals`, `dangerous_api_calls`, `loop_analysis`, `stack_frame`
+  - Fields: `function_id`, `function_name`, `mangled_name`, `function_signature`, `decompiled_code`, `assembly_code`, plus v3 `function_address` / `function_end_address` / `function_size` / `function_flags`
+  - `start_address`: v3 `function_address`, or v1 `function_id`, or `None` when a v3 address column exists but is NULL
+- `import_function_name(row)` / `import_source_dll(row)` -- shared readers for flat import rows
+- `strip_ea_prefix(line)` / `strip_ea_prefix_multiline(asm)` -- remove v3 `0x<EA>` assembly prefixes
+- `function_record_to_extract_dict(func)` / `EXTRACT_ROW_KEYS` -- canonical extract payload (`helpers.extract_payload`)
+- `lookup_db_function_id(db, name)` -- unique DB id or `None`
+- `apply_db_function_ids(entries, workspace_root=)` / `resolve_function_batch(..., workspace_root=)`
+- Name-resolve CLIs take `--workspace-root` (`find_module_db.py`, `lookup_function.py`, `resolve_function_file.py`, `validate_command_args.py`, `unified_search.py --all`)
 - **FileInfoRecord**(dataclass)
   - Fields: `file_name`, `file_hash`, `architecture`, `security_features`, `exports`, `entry_points`, `tls_callbacks`
 - **parse_json_safe**(data: str | dict | None) -> dict | list | None
@@ -45,6 +54,9 @@ Centralized resolution for database file paths.
   - Returns the path to `analyzed_files.db` (checks `extracted_dbs/` then root).
 - `resolve_tracking_db_auto()` -> str | None
   - Same as above but auto-detects workspace root.
+- `workspace_root_from_analysis_db(db_path: str | Path)` -> Path | None
+  - Infers `<workspace>` when *db_path* lives in `extracted_dbs/`.
+    Returns `None` for unrelated paths so callers can fall back to auto-detect.
 
 ## 2. Function Resolution
 
@@ -52,7 +64,10 @@ Centralized resolution for database file paths.
 High-performance function-to-file resolution using `function_index.json`.
 
 - `load_function_index(module_name: str)` -> dict
-  - Loads the function index for a specific module.
+  - Loads the function index for a specific module (auto-detected workspace).
+- `load_function_index_for_db(db_path: str | Path)` -> dict | None
+  - Loads the sibling `extracted_code/<stem>/function_index.json` when
+    *db_path* is under `extracted_dbs/`. Works for a detached extraction.
 - `lookup_function(index: dict, name: str)` -> dict | None
   - Resolves a function name to its metadata (file, library tag, ID).
 - `filter_by_library(index: dict, functions: list[str])` -> list[str]
@@ -182,7 +197,10 @@ Parsing of Microsoft C++ mangled names.
 ### module_profile
 Access to pre-computed module fingerprints.
 
-- `load_module_profile(module_name: str)` -> dict
+- `load_module_profile(module_dir: Path)` -> dict | None
+- `load_profile_for_db(db_path: Path)` -> dict | None
+  - Resolves `module_profile.json` from an analysis DB path. Prefers the
+    sibling `extracted_code/` of a detached extraction.
 - `get_noise_ratio(profile: dict)` -> float
 - `get_technology_flags(profile: dict)` -> dict[str, bool] (e.g., `com`, `rpc`, `security`)
 

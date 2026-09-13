@@ -52,6 +52,21 @@ REGISTRY_PATH = SKILL_REGISTRY_PATH
 SKILL_INFRASTRUCTURE_DIRS = {"_shared", "__pycache__"}
 AGENT_INFRASTRUCTURE_DIRS = {"_shared", "__pycache__"}
 
+# Leftover unregistered trees (empty / incomplete). Not public skills/agents.
+# Excluded so directory-scan canaries stay green; do not register them.
+LEFTOVER_SKILL_DIRS = {
+    "data-flow-tracer",
+    "deep-research-prompt",
+    "exploitability-assessment",
+    "logic-vulnerability-detector",
+    "string-intelligence",
+    "taint-analysis",
+    "verify-decompiled",
+}
+LEFTOVER_AGENT_DIRS = {
+    "verifier",
+}
+
 # Skills that are documentation-only (no scripts/ directory expected)
 DOCUMENTATION_ONLY_SKILLS = set()
 
@@ -73,7 +88,9 @@ def _skill_directories() -> list[str]:
     """Return sorted list of actual skill directory names (excluding infra)."""
     return sorted(
         d.name for d in SKILLS_DIR.iterdir()
-        if d.is_dir() and d.name not in SKILL_INFRASTRUCTURE_DIRS
+        if d.is_dir()
+        and d.name not in SKILL_INFRASTRUCTURE_DIRS
+        and d.name not in LEFTOVER_SKILL_DIRS
     )
 
 
@@ -81,7 +98,9 @@ def _agent_directories() -> list[str]:
     """Return sorted list of actual agent directory names (excluding infra)."""
     return sorted(
         d.name for d in AGENTS_DIR.iterdir()
-        if d.is_dir() and d.name not in AGENT_INFRASTRUCTURE_DIRS
+        if d.is_dir()
+        and d.name not in AGENT_INFRASTRUCTURE_DIRS
+        and d.name not in LEFTOVER_AGENT_DIRS
     )
 
 

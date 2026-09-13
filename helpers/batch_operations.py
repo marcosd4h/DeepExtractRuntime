@@ -18,17 +18,12 @@ from __future__ import annotations
 
 from typing import Any, Optional, Union
 
+from .extract_payload import function_record_to_extract_dict
 from .individual_analysis_db import (
     FunctionRecord,
     IndividualAnalysisDB,
     parse_json_safe,
 )
-
-
-def _strip_keys(obj, keys):
-    if isinstance(obj, dict):
-        return {k: v for k, v in obj.items() if k not in keys}
-    return obj
 
 
 # ------------------------------------------------------------------
@@ -56,23 +51,9 @@ def batch_extract_function_data(
 
 def _record_to_lifting_dict(func: FunctionRecord) -> dict[str, Any]:
     """Convert a FunctionRecord into a flat, JSON-safe lifting dict."""
-    return {
-        "function_id": func.function_id,
-        "function_name": func.function_name,
-        "function_signature": func.function_signature,
-        "function_signature_extended": func.function_signature_extended,
-        "mangled_name": func.mangled_name,
-        "decompiled_code": func.decompiled_code,
-        "assembly_code": func.assembly_code,
-        "string_literals": parse_json_safe(func.string_literals),
-        "outbound_xrefs": parse_json_safe(func.simple_outbound_xrefs),
-        "inbound_xrefs": parse_json_safe(func.simple_inbound_xrefs),
-        "vtable_contexts": parse_json_safe(func.vtable_contexts),
-        "global_var_accesses": parse_json_safe(func.global_var_accesses),
-        "dangerous_api_calls": parse_json_safe(func.dangerous_api_calls),
-        "stack_frame": _strip_keys(parse_json_safe(func.stack_frame), {"has_canary"}),
-        "loop_analysis": parse_json_safe(func.loop_analysis),
-    }
+    result = function_record_to_extract_dict(func, strip_has_canary=True)
+    result["dangerous_api_calls"] = parse_json_safe(func.dangerous_api_calls)
+    return result
 
 
 # ------------------------------------------------------------------
@@ -209,6 +190,10 @@ def load_function_record(
         "inbound_xrefs": parse_json_safe(func.simple_inbound_xrefs) or [],
         "global_var_accesses": parse_json_safe(func.global_var_accesses) or [],
         "string_literals": parse_json_safe(func.string_literals) or [],
+        "function_address": func.function_address,
+        "function_end_address": func.function_end_address,
+        "function_size": func.function_size,
+        "function_flags": func.function_flags,
     }
     if include_detailed_xrefs:
         result["detailed_outbound_xrefs"] = parse_json_safe(func.outbound_xrefs) or []

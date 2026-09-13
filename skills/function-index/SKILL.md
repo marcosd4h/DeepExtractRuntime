@@ -63,25 +63,28 @@ Locate a function across one or all modules. Supports exact match, substring sea
 
 ```bash
 # Exact lookup across all modules
-python .claude/skills/function-index/scripts/lookup_function.py AiCheckSecureApplicationDirectory
+python .claude/skills/function-index/scripts/lookup_function.py AiCheckSecureApplicationDirectory --json
 
 # Exact lookup in a specific module
-python .claude/skills/function-index/scripts/lookup_function.py AiCheckSecureApplicationDirectory --module appinfo_dll
+python .claude/skills/function-index/scripts/lookup_function.py AiCheckSecureApplicationDirectory --module appinfo_dll --json
+
+# Detached extraction (--module alone is not enough)
+python .claude/skills/function-index/scripts/lookup_function.py AiCheckSecureApplicationDirectory --module appinfo_dll --json --workspace-root <extraction>
 
 # Substring search (case-insensitive)
-python .claude/skills/function-index/scripts/lookup_function.py --search "CheckSecure"
+python .claude/skills/function-index/scripts/lookup_function.py --search "CheckSecure" --json
 
 # Regex search
-python .claude/skills/function-index/scripts/lookup_function.py --search "Ai.*Launch" --regex
+python .claude/skills/function-index/scripts/lookup_function.py --search "Ai.*Launch" --regex --json
 
 # Application code only (skip WIL/STL/WRL/CRT/ETW boilerplate)
-python .claude/skills/function-index/scripts/lookup_function.py --search "Check" --app-only
+python .claude/skills/function-index/scripts/lookup_function.py --search "Check" --app-only --json
 
-# JSON output
-python .claude/skills/function-index/scripts/lookup_function.py --search "BatLoop" --json
+# Batch from a file (--from-file requires --json; --skip-library defaults off)
+python .claude/skills/function-index/scripts/lookup_function.py --from-file names.txt --json
 ```
 
-Output: module name, `.cpp` file, library tag, and full path for each match.
+`--json` exact lookup emits `{status, results: [...]}`. Each result's `function_id` is **DB-authoritative** (or `null` when the name is missing/ambiguous). After lookup, extract with `extract_function_data.py <db_path> --id <N> --json`. Do not reuse a stale index ID.
 
 ### index_functions.py -- List and Filter Module Functions
 
@@ -119,19 +122,19 @@ Resolve function names to absolute `.cpp` file paths. Designed for programmatic 
 
 ```bash
 # Single function -> absolute path
-python .claude/skills/function-index/scripts/resolve_function_file.py AiCheckSecureApplicationDirectory
+python .claude/skills/function-index/scripts/resolve_function_file.py AiCheckSecureApplicationDirectory --json
 
 # Within a specific module
-python .claude/skills/function-index/scripts/resolve_function_file.py AiCheckSecureApplicationDirectory --module appinfo_dll
+python .claude/skills/function-index/scripts/resolve_function_file.py AiCheckSecureApplicationDirectory --module appinfo_dll --json
+
+# Detached extraction
+python .claude/skills/function-index/scripts/resolve_function_file.py AiCheckSecureApplicationDirectory --json --workspace-root <extraction>
 
 # Batch resolve (comma-separated)
-python .claude/skills/function-index/scripts/resolve_function_file.py --names "AiCheckLUA,AiLaunchProcess,BatLoop"
+python .claude/skills/function-index/scripts/resolve_function_file.py --names "AiCheckLUA,AiLaunchProcess,BatLoop" --json
 
 # All functions in a .cpp file
-python .claude/skills/function-index/scripts/resolve_function_file.py --file appinfo_dll_standalone_group_5.cpp --module appinfo_dll
-
-# JSON output
-python .claude/skills/function-index/scripts/resolve_function_file.py AiCheckSecureApplicationDirectory --json
+python .claude/skills/function-index/scripts/resolve_function_file.py --file appinfo_dll_standalone_group_5.cpp --module appinfo_dll --json
 ```
 
 Default output format (pipe-delimited for parsing): `module|file_path|library_tag`
@@ -150,8 +153,8 @@ python .claude/helpers/unified_search.py <db_path> --query "registry" --json
 # Search only names and API calls
 python .claude/helpers/unified_search.py <db_path> --query "Token" --dimensions name,api
 
-# Search across ALL module DBs
-python .claude/helpers/unified_search.py --all --query "CreateProcess"
+# Search across ALL module DBs (detached: add --workspace-root <extraction>)
+python .claude/helpers/unified_search.py --all --query "CreateProcess" --json --workspace-root <extraction>
 ```
 
 Searches: function names, signatures, string literals, API calls, dangerous APIs, class names (from mangled names/vtable contexts), and exports. Returns results grouped by match dimension. Use `--json` for machine-readable output.
@@ -252,17 +255,19 @@ Available via `from helpers import ...` or `from helpers.function_index import .
 | --------------------------- | ------------------------------------------- | -------------------------------------------------- |
 | `load_function_index(mod)`  | `dict` or `None`                            | Load a module's function_index.json                |
 | `load_all_function_indexes()` | `dict[str, dict]`                         | Load indexes for all modules                       |
-| `lookup_function(name, mod?)` | `list[dict]`                              | Find function across one/all modules (exact match) |
-| `resolve_function_file(name, mod?)` | `Path` or `None`                    | Resolve function name to .cpp path                 |
-| `resolve_module_dir(mod)`   | `Path` or `None`                            | Module name to extracted_code dir                  |
-| `list_extracted_modules()`  | `list[str]`                                 | All module folders with function_index.json        |
+| `lookup_function(name, mod?, workspace_root=)` | `list[dict]` | Find function across one/all modules (exact match). IDs are DB-authoritative. |
+| `lookup_db_function_id(db, name)` | `int` or `None` | Unique analysis-DB id, or `None` when 0 or >1 matches |
+| `apply_db_function_ids(entries, workspace_root=)` | `None` | Overwrite entry `function_id` from the module DB (does not use entry `db_path`) |
+| `resolve_function_file(name, mod?, workspace_root=)` | `Path` or `None` | Resolve function name to .cpp path |
+| `resolve_module_dir(mod, workspace_root=)` | `Path` or `None` | Module name to extracted_code dir |
+| `list_extracted_modules(workspace_root=)` | `list[str]` | All module folders with function_index.json |
 | `filter_by_library(idx, ...)` | `dict`                                    | Filter by library/app_only/lib_only                |
 | `is_application_function(entry)` | `bool`                                 | True if library tag is null                        |
 | `is_library_function(entry)` | `bool`                                     | True if library tag is set                         |
 | `group_by_file(idx)`        | `dict[str, list[str]]`                      | Group functions by .cpp file                       |
 | `group_by_library(idx)`     | `dict[str\|None, list[str]]`               | Group functions by library tag                     |
 | `compute_stats(idx)`        | `dict`                                      | Total/app/lib counts, breakdown, file count        |
-| `function_index_path(mod)`  | `Path` or `None`                            | Absolute path to function_index.json               |
+| `function_index_path(mod, workspace_root=)` | `Path` or `None` | Absolute path to function_index.json |
 
 ## Library Tags
 

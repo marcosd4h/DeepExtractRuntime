@@ -6,6 +6,7 @@ import re
 from collections import defaultdict
 from typing import Any, Optional
 
+from .assembly_prefix import strip_ea_prefix, strip_ea_prefix_multiline
 from .calling_conventions import (
     ASM_PTR_SIZES,
     ASM_REG_SIZES,
@@ -131,7 +132,7 @@ def _detect_param_reg_aliases(
 ) -> dict[str, int]:
     aliases: dict[str, int] = {}
     for line in asm_lines[:max_prologue]:
-        match = _RE_PROLOGUE_SAVE.search(line.lower())
+        match = _RE_PROLOGUE_SAVE.search(strip_ea_prefix(line).lower())
         if not match:
             continue
         dest = match.group(1)
@@ -157,6 +158,8 @@ def scan_assembly_struct_accesses(
     """
     if not code:
         return []
+
+    code = strip_ea_prefix_multiline(code)
 
     param_regs = param_regs or PARAM_REGS_X64
     asm_ptr_sizes = asm_ptr_sizes or ASM_PTR_SIZES

@@ -389,6 +389,68 @@ def command_preflight(
     return result.resolved
 
 
+def parse_function_name_list(raw: str) -> list[str]:
+    """Parse comma- and/or newline-separated function names."""
+    if raw is None:
+        return []
+    return [n.strip() for n in str(raw).replace(",", "\n").splitlines() if n.strip()]
+
+
+def load_function_names_from_file(
+    path: str | Path,
+) -> tuple[list[str] | None, str | None, ErrorCode | None]:
+    """Load function names from a plain-text roots file.
+
+    Returns ``(names, error_message, error_code)``.
+    """
+    file_path = Path(path)
+    try:
+        raw = file_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, f"Cannot read --functions-file: {exc}", ErrorCode.NOT_FOUND
+    names = parse_function_name_list(raw)
+    if not names:
+        return (
+            None,
+            f"--functions-file '{file_path}' contains no function names",
+            ErrorCode.NO_DATA,
+        )
+    return names, None, None
+
+
+def validate_functions_list(
+    db_path: str,
+    names: list[str],
+) -> CommandValidationResult:
+    """Validate every function name in *names* against *db_path*."""
+    result = CommandValidationResult()
+    if not names:
+        result.add_error(
+            "--functions list is empty after parsing",
+            ErrorCode.INVALID_ARGS,
+        )
+        return result
+
+    resolved_names: list[str] = []
+    resolved_ids: list[int] = []
+    for name in names:
+        one = validate_function_arg(db_path, name)
+        if not one.ok:
+            result.errors.extend(one.errors)
+            result.error_codes.extend(one.error_codes)
+            result.warnings.extend(one.warnings)
+            result.ok = False
+            continue
+        resolved_names.append(one.resolved["function_name"])
+        resolved_ids.append(one.resolved["function_id"])
+
+    if result.ok:
+        result.resolved["functions"] = resolved_names
+        result.resolved["function_ids"] = resolved_ids
+        result.resolved["function_count"] = len(resolved_names)
+    return result
+
+
 def _find_extracted_code_dir(
     module_name: str,
     workspace_root: Optional[Path] = None,

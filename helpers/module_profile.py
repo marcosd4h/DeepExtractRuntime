@@ -100,7 +100,12 @@ def load_profile_for_db(db_path: Path) -> dict[str, Any] | None:
 
     Derives the module directory name from the DB filename by stripping
     the hash suffix (e.g. ``appinfo_dll_f2bbf324a1.db`` -> ``appinfo_dll``),
-    then does a direct lookup instead of scanning all directories.
+    then looks under ``extracted_code/``.
+
+    When *db_path* lives in an ``extracted_dbs/`` folder, the sibling
+    ``extracted_code/`` of that workspace is searched first so a detached
+    extraction (not next to the runtime checkout) still resolves.  Falls
+    back to the auto-detected workspace root.
 
     Args:
         db_path: Path to an analysis ``.db`` file in ``extracted_dbs/``.
@@ -108,29 +113,48 @@ def load_profile_for_db(db_path: Path) -> dict[str, Any] | None:
     Returns:
         Parsed profile dict, or ``None`` if not found.
     """
-    from .db_paths import _auto_workspace_root
+    from .db_paths import _auto_workspace_root, workspace_root_from_analysis_db
+    from .module_discovery import find_module_dir
 
-    db_path = Path(db_path).resolve()
-    workspace_root = _auto_workspace_root()
+    db_path = Path(db_path)
+    try:
+        db_path = db_path.resolve()
+    except OSError:
+        pass
 
     db_stem = db_path.stem
     m = _DB_HASH_SUFFIX_RE.search(db_stem)
     derived_name = db_stem[:m.start()] if m else db_stem
 
-    extracted_code_dir = workspace_root / "extracted_code"
-    if not extracted_code_dir.is_dir():
+    code_dirs: list[Path] = []
+    inferred = workspace_root_from_analysis_db(db_path)
+    if inferred is not None:
+        code_dirs.append(inferred / "extracted_code")
+    auto_code = _auto_workspace_root() / "extracted_code"
+    if auto_code not in code_dirs:
+        code_dirs.append(auto_code)
+
+    last_missing: Path | None = None
+    for extracted_code_dir in code_dirs:
+        if not extracted_code_dir.is_dir():
+            last_missing = extracted_code_dir
+            continue
+        candidate = find_module_dir(extracted_code_dir, derived_name)
+        if candidate is not None:
+            profile = load_module_profile(candidate)
+            if profile is not None:
+                return profile
+
+    if last_missing is not None and not any(p.is_dir() for p in code_dirs):
         log_warning(
-            f"extracted_code directory not found: {extracted_code_dir}",
+            f"extracted_code directory not found: {last_missing}",
             "NOT_FOUND",
         )
         return None
 
-    candidate = extracted_code_dir / derived_name
-    if candidate.is_dir():
-        return load_module_profile(candidate)
-
     log_warning(
-        f"No module directory matching DB stem '{db_stem}' in {extracted_code_dir}",
+        f"No module directory matching DB stem '{db_stem}' in "
+        f"{code_dirs[0] if code_dirs else 'extracted_code'}",
         "NOT_FOUND",
     )
     return None

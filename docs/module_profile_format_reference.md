@@ -152,7 +152,7 @@ A single API reference can match multiple categories (e.g. an API that is both s
 
 #### `import_surface`
 
-Module-level technology presence derived from the `file_info.imports` JSON column. Each import entry contains `module_name` (resolved DLL), `raw_module_name` (original import or API-set name), and a `functions[]` array.
+Module-level technology presence derived from the `file_info.imports` JSON complement (the extractor still writes the nested blob). Runtime consumers that need the PE import table should call `db.get_imports()` instead of walking `functions[]`. Each JSON import entry contains `module_name` (resolved DLL), `raw_module_name` (original import or API-set name), and a `functions[]` array. `is_api_set` means resolved name != raw name (including a `.dll` suffix), not “this is an API-set DLL”.
 
 - **`com_present`**: `true` if any imported module resolves to `combase.dll`, `ole32.dll`, or `oleaut32.dll`, or if an API-set name contains `com-l`.
 - **`rpc_present`**: `true` if any imported module resolves to `RPCRT4.dll`.

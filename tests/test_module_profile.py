@@ -13,6 +13,7 @@ import pytest
 from helpers.module_profile import (
     load_module_profile,
     load_all_profiles,
+    load_profile_for_db,
     get_noise_ratio,
     get_technology_flags,
 )
@@ -122,6 +123,40 @@ class TestLoadAllProfiles:
         code_dir.mkdir()
         profiles = load_all_profiles(code_dir, max_modules=0)
         assert profiles == {}
+
+
+class TestLoadProfileForDb:
+
+    def test_detached_extraction_sibling_code(self, tmp_path):
+        """Absolute DB under extracted_dbs/ reads sibling extracted_code/."""
+        dbs = tmp_path / "extracted_dbs"
+        code = tmp_path / "extracted_code" / "Widget_dll"
+        dbs.mkdir()
+        code.mkdir(parents=True)
+        (code / "module_profile.json").write_text(
+            json.dumps({"identity": {"file_name": "Widget.dll"}}),
+            encoding="utf-8",
+        )
+        db = dbs / "widget_dll_abcdef.db"
+        db.write_bytes(b"")
+        result = load_profile_for_db(db)
+        assert result is not None
+        assert result["identity"]["file_name"] == "Widget.dll"
+
+    def test_case_insensitive_dir_match(self, tmp_path):
+        dbs = tmp_path / "extracted_dbs"
+        code = tmp_path / "extracted_code" / "MpSvc_26080_dll"
+        dbs.mkdir()
+        code.mkdir(parents=True)
+        (code / "module_profile.json").write_text(
+            json.dumps({"identity": {"file_name": "MpSvc.dll"}}),
+            encoding="utf-8",
+        )
+        db = dbs / "mpsvc_26080_dll_c92ba1.db"
+        db.write_bytes(b"")
+        result = load_profile_for_db(db)
+        assert result is not None
+        assert result["identity"]["file_name"] == "MpSvc.dll"
 
 
 class TestNoiseRatio:

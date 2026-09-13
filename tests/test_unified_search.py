@@ -673,7 +673,7 @@ class TestMain:
 
         monkeypatch.setattr(
             "helpers.unified_search._discover_module_dbs",
-            lambda: [Path("/tmp/test.db")],
+            lambda *args, **kwargs: [Path("/tmp/test.db")],
         )
         monkeypatch.setattr(
             "helpers.unified_search.run_search",

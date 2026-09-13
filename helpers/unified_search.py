@@ -781,32 +781,18 @@ def _search_exports(db, query: str, results: UnifiedSearchResults, limit: int,
 def _search_imports(db, query: str, results: UnifiedSearchResults, limit: int,
                     mode: MatchMode = MatchMode.SUBSTRING,
                     fuzzy_threshold: float = DEFAULT_FUZZY_THRESHOLD) -> None:
-    """Search imported function names from the file_info table."""
-    file_info = db.get_file_info()
-    if not file_info:
-        return
-
-    imports = parse_json_safe(file_info.imports)
-    if not isinstance(imports, list):
-        return
+    """Search imported function names from the PE import table."""
+    from helpers.individual_analysis_db import import_function_name, import_source_dll
 
     matched: list[tuple[str, str, float]] = []
-    for mod_entry in imports:
-        if not isinstance(mod_entry, dict):
+    for row in db.get_imports():
+        fname = import_function_name(row)
+        src_module = import_source_dll(row)
+        if not fname:
             continue
-        src_module = mod_entry.get("module_name", mod_entry.get("name", ""))
-        functions = mod_entry.get("functions", [])
-        if not isinstance(functions, list):
-            continue
-        for func in functions:
-            if not isinstance(func, dict):
-                continue
-            fname = func.get("function_name", func.get("name", ""))
-            if not fname:
-                continue
-            hit, mq = _match(fname, query, mode, fuzzy_threshold=fuzzy_threshold)
-            if hit:
-                matched.append((fname, src_module, mq))
+        hit, mq = _match(fname, query, mode, fuzzy_threshold=fuzzy_threshold)
+        if hit:
+            matched.append((fname, src_module, mq))
 
     for fname, src_module, mq in matched[:limit]:
         score = _score_result(mq, is_export=False) * 0.9
@@ -901,10 +887,11 @@ def _extract_classes_from_vtable(
 # Auto-discover all module DBs
 # ---------------------------------------------------------------------------
 
-def _discover_module_dbs() -> list[Path]:
+def _discover_module_dbs(workspace_root: Path | None = None) -> list[Path]:
     """Find all individual analysis DBs in the workspace."""
     from helpers.module_discovery import iter_module_dbs
-    return [db.path for db in iter_module_dbs(_WORKSPACE_ROOT / "extracted_dbs")]
+    root = workspace_root if workspace_root is not None else _WORKSPACE_ROOT
+    return [db.path for db in iter_module_dbs(root / "extracted_dbs")]
 
 
 # ---------------------------------------------------------------------------
@@ -1074,6 +1061,11 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=25,
                         help="Max results per dimension (default: 25)")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
+    parser.add_argument(
+        "--workspace-root",
+        dest="workspace_root",
+        help="Extraction root used for --all and relative db_path",
+    )
 
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--mode", choices=["substring", "regex", "fuzzy"],
@@ -1114,8 +1106,10 @@ def main() -> None:
     search_kwargs = dict(mode=mode, fuzzy_threshold=args.threshold,
                          sort=args.sort)
 
+    workspace = Path(args.workspace_root) if args.workspace_root else _WORKSPACE_ROOT
+
     if args.all:
-        db_paths = _discover_module_dbs()
+        db_paths = _discover_module_dbs(workspace)
         if not db_paths:
             from helpers.errors import ErrorCode, emit_error
             emit_error("No analysis databases found in extracted_dbs/.", ErrorCode.NO_DATA)
@@ -1177,7 +1171,7 @@ def main() -> None:
     db_path = args.db_path
     resolved = Path(db_path)
     if not resolved.is_absolute():
-        resolved = _WORKSPACE_ROOT / db_path
+        resolved = workspace / db_path
     db_path = str(resolved)
 
     sr = run_search(db_path, args.query, dimensions, args.limit,

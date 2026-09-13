@@ -2,8 +2,11 @@
 description: Handling missing databases, skills, or extraction data gracefully
 globs:
   - ".claude/skills/*/scripts/*.py"
+  - "skills/*/scripts/*.py"
   - ".claude/agents/*/scripts/*.py"
+  - "agents/*/scripts/*.py"
   - ".claude/hooks/*.py"
+  - "hooks/*.py"
 alwaysApply: true
 ---
 
@@ -22,6 +25,10 @@ if not status.ok:
 if status.json_only:
     log_warning("No analysis DBs; some features unavailable", "NO_DATA")
 ```
+
+JSON-only (`function_index.json` + `.cpp`) is secondary when the analysis
+DB exists: use `extract_function_data.py` for decompiled+assembly. The
+`.cpp` fallback has decompiled code only (no assembly).
 
 ## Missing Database Graceful Degradation
 

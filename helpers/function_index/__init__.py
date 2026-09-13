@@ -29,9 +29,20 @@ from .index import (
     load_function_index_for_db,
     lookup_function,
     search_index,
+    apply_db_function_ids,
+    resolve_function_batch,
     resolve_function_file,
     resolve_module_dir,
 )
+
+
+def __getattr__(name: str):
+    # Lazy: function_resolver imports this package at module load.
+    if name == "lookup_db_function_id":
+        from helpers.function_resolver import lookup_db_function_id
+        return lookup_db_function_id
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = [
     "EXTRACTED_CODE_DIR",
@@ -61,7 +72,10 @@ __all__ = [
     "load_function_index",
     "load_function_index_for_db",
     "lookup_function",
+    "lookup_db_function_id",
     "search_index",
+    "apply_db_function_ids",
+    "resolve_function_batch",
     "resolve_function_file",
     "resolve_module_dir",
 ]

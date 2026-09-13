@@ -14,7 +14,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..config import get_config_value
-from ..db_paths import DB_NAME_RE as _DB_NAME_RE, _auto_workspace_root
+from ..db_paths import (
+    DB_NAME_RE as _DB_NAME_RE,
+    _auto_workspace_root,
+    workspace_root_from_analysis_db,
+)
 from ..errors import log_warning
 
 
@@ -29,15 +33,28 @@ LIBRARY_TAGS = frozenset({"WIL", "STL", "WRL", "CRT", "ETW/TraceLogging"})
 _cached_module_list: list[str] | None = None
 _cached_module_list_mtime: float = 0.0
 _cached_module_list_fingerprint: tuple[tuple[str, int | None], ...] | None = None
+_module_list_by_dir: dict[str, tuple[list[str], tuple[tuple[str, int | None], ...]]] = {}
 _cached_function_indexes: dict[str, tuple[int, dict[str, dict[str, Any]]]] = {}
 _cached_function_indexes_lock = threading.Lock()
 
 
-def _scan_module_discovery_state() -> tuple[list[str], tuple[tuple[str, int | None], ...]]:
+def _code_dir(workspace_root: Path | str | None = None) -> Path:
+    """Return ``extracted_code`` for *workspace_root*, or the overlay default."""
+    if workspace_root is None:
+        return EXTRACTED_CODE_DIR
+    return Path(workspace_root) / "extracted_code"
+
+
+def _scan_module_discovery_state(
+    code_dir: Path | None = None,
+) -> tuple[list[str], tuple[tuple[str, int | None], ...]]:
     """Return discovered modules and a fingerprint for cache invalidation."""
     from helpers.module_discovery import iter_module_dirs
 
-    discovered = iter_module_dirs(EXTRACTED_CODE_DIR, require_function_index=True)
+    discovered = iter_module_dirs(
+        code_dir if code_dir is not None else EXTRACTED_CODE_DIR,
+        require_function_index=True,
+    )
 
     modules = [mod.name for mod in discovered]
     fingerprint_entries: list[tuple[str, int | None]] = []
@@ -58,42 +75,60 @@ def _scan_module_discovery_state() -> tuple[list[str], tuple[tuple[str, int | No
 # ---------------------------------------------------------------------------
 
 
-def list_extracted_modules() -> list[str]:
+def list_extracted_modules(workspace_root: Path | str | None = None) -> list[str]:
     """Return sorted list of module folder names under extracted_code/.
 
     Only includes directories that contain a function_index.json file.
     Results are cached and invalidated when the discovered module set changes.
+    When *workspace_root* is set, scan that tree — not the overlay
+    ``EXTRACTED_CODE_DIR``.
     """
     global _cached_module_list, _cached_module_list_fingerprint
     global _cached_module_list_mtime
 
-    if not EXTRACTED_CODE_DIR.is_dir():
+    code_dir = _code_dir(workspace_root)
+    if not code_dir.is_dir():
         return []
 
-    result, fingerprint = _scan_module_discovery_state()
-    if (
-        _cached_module_list is not None
-        and fingerprint == _cached_module_list_fingerprint
-    ):
-        return _cached_module_list
+    result, fingerprint = _scan_module_discovery_state(code_dir)
+    if workspace_root is None:
+        if (
+            _cached_module_list is not None
+            and fingerprint == _cached_module_list_fingerprint
+        ):
+            return _cached_module_list
 
-    _cached_module_list = result
-    _cached_module_list_fingerprint = fingerprint
+        _cached_module_list = result
+        _cached_module_list_fingerprint = fingerprint
+        try:
+            _cached_module_list_mtime = code_dir.stat().st_mtime
+        except OSError:
+            _cached_module_list_mtime = 0.0
+        return result
+
     try:
-        _cached_module_list_mtime = EXTRACTED_CODE_DIR.stat().st_mtime
+        key = str(code_dir.resolve())
     except OSError:
-        _cached_module_list_mtime = 0.0
+        key = str(code_dir)
+    cached = _module_list_by_dir.get(key)
+    if cached is not None and cached[1] == fingerprint:
+        return cached[0]
+    _module_list_by_dir[key] = (result, fingerprint)
     return result
 
 
-def resolve_module_dir(module_name: str) -> Optional[Path]:
+def resolve_module_dir(
+    module_name: str,
+    workspace_root: Path | str | None = None,
+) -> Optional[Path]:
     """Resolve a module name to its extracted_code directory.
 
     Accepts exact folder names (e.g., 'appinfo_dll') or original filenames
     (e.g., 'appinfo.dll'). Returns None if not found.
     """
+    code_dir = _code_dir(workspace_root)
     # Try exact match first
-    candidate = EXTRACTED_CODE_DIR / module_name
+    candidate = code_dir / module_name
     if candidate.is_dir() and (candidate / FUNCTION_INDEX_FILENAME).is_file():
         return candidate
 
@@ -101,14 +136,14 @@ def resolve_module_dir(module_name: str) -> Optional[Path]:
     if "." in module_name:
         stem, ext = module_name.rsplit(".", 1)
         sanitized = f"{stem}_{ext}"
-        candidate = EXTRACTED_CODE_DIR / sanitized
+        candidate = code_dir / sanitized
         if candidate.is_dir() and (candidate / FUNCTION_INDEX_FILENAME).is_file():
             return candidate
 
     # Try case-insensitive match
-    if EXTRACTED_CODE_DIR.is_dir():
+    if code_dir.is_dir():
         lower = module_name.lower()
-        for d in EXTRACTED_CODE_DIR.iterdir():
+        for d in code_dir.iterdir():
             if d.is_dir() and d.name.lower() == lower:
                 if (d / FUNCTION_INDEX_FILENAME).is_file():
                     return d
@@ -118,9 +153,9 @@ def resolve_module_dir(module_name: str) -> Optional[Path]:
     # becomes windows_storage_dll_<hash>.db), but extracted_code folders
     # preserve dots in the PE stem (windows.storage_dll).  Normalize both
     # sides so they can match despite the ambiguity.
-    if EXTRACTED_CODE_DIR.is_dir():
+    if code_dir.is_dir():
         normalized_input = module_name.lower().replace(".", "_")
-        for d in EXTRACTED_CODE_DIR.iterdir():
+        for d in code_dir.iterdir():
             if d.is_dir() and d.name.lower().replace(".", "_") == normalized_input:
                 if (d / FUNCTION_INDEX_FILENAME).is_file():
                     return d
@@ -128,9 +163,13 @@ def resolve_module_dir(module_name: str) -> Optional[Path]:
     return None
 
 
-def function_index_path(module_name: str) -> Optional[Path]:
+def function_index_path(
+    module_name: str,
+    *,
+    workspace_root: Path | str | None = None,
+) -> Optional[Path]:
     """Return the absolute path to a module's function_index.json, or None."""
-    mod_dir = resolve_module_dir(module_name)
+    mod_dir = resolve_module_dir(module_name, workspace_root)
     if mod_dir is None:
         return None
     idx = mod_dir / FUNCTION_INDEX_FILENAME
@@ -145,6 +184,7 @@ def function_index_path(module_name: str) -> Optional[Path]:
 def load_function_index(
     module_name: str,
     *,
+    workspace_root: Path | str | None = None,
     warn_on_missing: bool = True,
 ) -> Optional[dict[str, dict[str, Any]]]:
     """Load function_index.json for a module.
@@ -158,7 +198,7 @@ def load_function_index(
     index file does not exist (useful for speculative lookups that have
     a fallback path).
     """
-    idx_path = function_index_path(module_name)
+    idx_path = function_index_path(module_name, workspace_root=workspace_root)
     if idx_path is None:
         if warn_on_missing:
             log_warning(
@@ -166,69 +206,7 @@ def load_function_index(
                 "NOT_FOUND",
             )
         return None
-    try:
-        stat = idx_path.stat()
-        mtime_ns = stat.st_mtime_ns
-    except OSError as exc:
-        log_warning(
-            f"Cannot stat function index {idx_path}: {exc}",
-            "DB_ERROR",
-        )
-        return None
-
-    cache_key = str(idx_path.resolve())
-    with _cached_function_indexes_lock:
-        cached = _cached_function_indexes.get(cache_key)
-        if cached is not None and cached[0] == mtime_ns:
-            return cached[1]
-
-    try:
-        with open(idx_path, "r", encoding="utf-8") as f:
-            parsed = json.load(f)
-    except json.JSONDecodeError as exc:
-        with _cached_function_indexes_lock:
-            _cached_function_indexes.pop(cache_key, None)
-        log_warning(
-            f"Invalid JSON in function index {idx_path}: {exc}",
-            "PARSE_ERROR",
-        )
-        return None
-    except OSError as exc:
-        with _cached_function_indexes_lock:
-            _cached_function_indexes.pop(cache_key, None)
-        log_warning(
-            f"Cannot read function index {idx_path}: {exc}",
-            "DB_ERROR",
-        )
-        return None
-
-    if not isinstance(parsed, dict):
-        with _cached_function_indexes_lock:
-            _cached_function_indexes.pop(cache_key, None)
-        log_warning(
-            f"Invalid function index {idx_path}: expected top-level object, "
-            f"got {type(parsed).__name__}",
-            "PARSE_ERROR",
-        )
-        return None
-
-    sanitized: dict[str, dict[str, Any]] = {}
-    invalid_entries = 0
-    for name, entry in parsed.items():
-        if isinstance(name, str) and isinstance(entry, dict):
-            sanitized[name] = entry
-        else:
-            invalid_entries += 1
-
-    if invalid_entries:
-        log_warning(
-            f"Skipped {invalid_entries} malformed entries in function index {idx_path}",
-            "PARSE_ERROR",
-        )
-
-    with _cached_function_indexes_lock:
-        _cached_function_indexes[cache_key] = (mtime_ns, sanitized)
-    return sanitized
+    return _load_function_index_file(idx_path)
 
 
 _CONSOLIDATED_CACHE_DIR = WORKSPACE_ROOT / ".claude" / "cache"
@@ -273,12 +251,17 @@ def _save_consolidated_cache(
 
 
 def load_all_function_indexes(
-    *, max_modules: int | None = None,
+    *,
+    workspace_root: Path | str | None = None,
+    max_modules: int | None = None,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """Load function_index.json for extracted modules.
 
     Parameters
     ----------
+    workspace_root:
+        Extraction root containing ``extracted_code/``. When set, do not
+        read or write the overlay consolidated cache.
     max_modules:
         Maximum number of modules to load.  Defaults to
         ``scale.max_modules_cross_scan`` from config.  Pass 0 or a
@@ -296,14 +279,15 @@ def load_all_function_indexes(
         max_modules = get_config_value("scale.max_modules_cross_scan", 0)
 
     use_all = not (max_modules and max_modules > 0)
+    use_overlay_cache = workspace_root is None
 
-    if use_all:
+    if use_all and use_overlay_cache:
         with _consolidated_index_lock:
             cached = _load_consolidated_cache()
             if cached is not None:
                 return cached
 
-    modules = list_extracted_modules()
+    modules = list_extracted_modules(workspace_root)
     if not use_all and len(modules) > max_modules:
         log_warning(
             f"load_all_function_indexes: {len(modules)} modules available, "
@@ -319,11 +303,11 @@ def load_all_function_indexes(
     for i, module_name in enumerate(modules, 1):
         if total >= 500 and i % 500 == 0:
             status_message(f"load_all_function_indexes: {i}/{total} modules...")
-        index = load_function_index(module_name)
+        index = load_function_index(module_name, workspace_root=workspace_root)
         if index:
             result[module_name] = index
 
-    if use_all:
+    if use_all and use_overlay_cache:
         with _consolidated_index_lock:
             _save_consolidated_cache(result)
 
@@ -557,11 +541,58 @@ def compute_stats(index: dict[str, dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def apply_db_function_ids(
+    entries: list[dict[str, Any]],
+    *,
+    name_key: str = "function_name",
+    module_key: str = "module",
+    id_key: str = "function_id",
+    workspace_root: Path | str | None = None,
+) -> None:
+    """Overwrite *entries* ``function_id`` values with DB-authoritative IDs.
+
+    Opens each distinct module DB at most once. Entries whose name cannot be
+    uniquely resolved in the DB get ``function_id = None`` (never a stale
+    index ID). Does not read ``db_path`` from entries.
+    """
+    from ..db_paths import resolve_module_db, resolve_module_db_auto
+    from ..function_resolver import lookup_db_function_id
+    from ..individual_analysis_db import open_individual_analysis_db
+
+    by_module: dict[str, list[dict[str, Any]]] = {}
+    for entry in entries:
+        mod = entry.get(module_key)
+        if not mod:
+            entry[id_key] = None
+            continue
+        by_module.setdefault(mod, []).append(entry)
+
+    root = Path(workspace_root) if workspace_root is not None else None
+    for mod, mod_entries in by_module.items():
+        if root is not None:
+            db_path = resolve_module_db(mod, root, require_complete=False)
+        else:
+            db_path = resolve_module_db_auto(mod, require_complete=False)
+        if not db_path:
+            for entry in mod_entries:
+                entry[id_key] = None
+            continue
+        try:
+            with open_individual_analysis_db(db_path) as db:
+                for entry in mod_entries:
+                    name = entry.get(name_key) or ""
+                    entry[id_key] = lookup_db_function_id(db, name) if name else None
+        except (OSError, RuntimeError, ValueError):
+            for entry in mod_entries:
+                entry[id_key] = None
+
+
 def lookup_function(
     function_name: str,
     module_name: Optional[str] = None,
     *,
     max_modules: int | None = None,
+    workspace_root: Path | str | None = None,
 ) -> list[dict[str, Any]]:
     """Find exact function name matches across one or all modules.
 
@@ -570,30 +601,35 @@ def lookup_function(
     max_modules:
         When *module_name* is ``None``, limit the number of modules searched.
         Defaults to ``scale.max_modules_search_all`` from config.
+    workspace_root:
+        Extraction root. When set, list and load indexes from that tree.
 
     Returns list of dicts with: function_name, module, files, file, file_path,
     library, function_id, has_decompiled, has_assembly.
 
     ``file`` is the primary (first) filename for backward compatibility;
     ``files`` is the full list.
+
+    ``function_id`` is resolved from the analysis DB when available. Index
+    IDs are never returned when the DB cannot uniquely resolve the name.
     """
     results: list[dict[str, Any]] = []
     if module_name:
         modules = [module_name]
     else:
-        modules = list_extracted_modules()
+        modules = list_extracted_modules(workspace_root)
         if max_modules is None:
             max_modules = get_config_value("scale.max_modules_search_all", 0)
         if max_modules and max_modules > 0 and len(modules) > max_modules:
             modules = modules[:max_modules]
 
     for mod in modules:
-        index = load_function_index(mod)
+        index = load_function_index(mod, workspace_root=workspace_root)
         if index is None:
             continue
         if function_name in index:
             entry = index[function_name]
-            mod_dir = resolve_module_dir(mod)
+            mod_dir = resolve_module_dir(mod, workspace_root)
             entry_files = get_files(entry)
             primary = entry_files[0] if entry_files else None
             if primary is None:
@@ -607,23 +643,30 @@ def lookup_function(
                 "file": primary,
                 "file_path": file_path,
                 "library": entry.get("library"),
-                "function_id": get_function_id(entry),
+                "function_id": None,
                 "has_decompiled": has_decompiled(entry),
                 "has_assembly": has_assembly(entry),
             })
+    apply_db_function_ids(results, workspace_root=workspace_root)
     return results
 
 
 def resolve_function_file(
     function_name: str,
     module_name: Optional[str] = None,
+    *,
+    workspace_root: Path | str | None = None,
 ) -> Optional[Path]:
     """Resolve a function name to its absolute .cpp file path.
 
     Returns the Path to the .cpp file, or None if not found.
     When module_name is omitted, searches all modules (returns first match).
     """
-    matches = lookup_function(function_name, module_name=module_name)
+    matches = lookup_function(
+        function_name,
+        module_name=module_name,
+        workspace_root=workspace_root,
+    )
     if not matches:
         return None
     file_path = matches[0].get("file_path")
@@ -632,36 +675,230 @@ def resolve_function_file(
     return Path(file_path)
 
 
+def resolve_function_batch(
+    function_names: list[str],
+    module_name: Optional[str] = None,
+    *,
+    skip_library: bool = True,
+    short_name_fallback: bool = True,
+    workspace_root: Path | str | None = None,
+) -> dict[str, Any]:
+    """Resolve a list of function names to their function_index entries.
+
+    ``function_id`` values are filled from the analysis DB (never a stale
+    index ID). ``skip_library`` defaults True for library callers; the
+    lookup CLI passes False unless ``--skip-library`` is set.
+    """
+    resolved: list[dict[str, Any]] = []
+    unresolved: list[str] = []
+    skipped_library = 0
+
+    modules = [module_name] if module_name else list_extracted_modules(workspace_root)
+    indexes: dict[str, dict[str, dict[str, Any]]] = {}
+    mod_dirs: dict[str, Optional[Path]] = {}
+
+    for mod in modules:
+        idx = load_function_index(mod, workspace_root=workspace_root)
+        if idx is None:
+            continue
+        indexes[mod] = idx
+        mod_dirs[mod] = resolve_module_dir(mod, workspace_root)
+
+    def _build_entry(
+        name: str, mod: str, entry: dict[str, Any], via: Optional[str] = None
+    ) -> dict[str, Any]:
+        entry_files = get_files(entry)
+        primary = entry_files[0] if entry_files else None
+        mod_dir = mod_dirs.get(mod)
+        file_path = str(mod_dir / primary) if (primary and mod_dir) else primary
+        return {
+            "function_name": name,
+            "function_id": None,
+            "module": mod,
+            "file": primary,
+            "file_path": file_path,
+            "library": entry.get("library"),
+            "resolved_via": via,
+        }
+
+    for name in function_names:
+        found = False
+        for mod, idx in indexes.items():
+            if name in idx:
+                entry = idx[name]
+                if skip_library and entry.get("library") is not None:
+                    skipped_library += 1
+                    found = True
+                    break
+                resolved.append(_build_entry(name, mod, entry))
+                found = True
+                break
+        if found:
+            continue
+
+        if short_name_fallback and "::" in name:
+            short = name.rsplit("::", 1)[-1]
+            candidates: list[tuple[str, str, dict[str, Any]]] = []
+            for mod, idx in indexes.items():
+                for k, entry in idx.items():
+                    if k.endswith("::" + short) or k == short:
+                        candidates.append((mod, k, entry))
+            if len(candidates) == 1:
+                mod, k, entry = candidates[0]
+                if skip_library and entry.get("library") is not None:
+                    skipped_library += 1
+                    continue
+                resolved.append(_build_entry(name, mod, entry, via="short_name"))
+                continue
+
+        unresolved.append(name)
+
+    apply_db_function_ids(resolved, workspace_root=workspace_root)
+
+    by_function_id = {
+        e["function_id"]: e["function_name"]
+        for e in resolved
+        if e["function_id"] is not None
+    }
+
+    return {
+        "status": "ok",
+        "total": len(function_names),
+        "resolved": len(resolved),
+        "unresolved": len(unresolved),
+        "skipped_library": skipped_library,
+        "functions": resolved,
+        "unresolved_names": unresolved,
+        "by_function_id": by_function_id,
+    }
+
+
 # ---------------------------------------------------------------------------
 # DB-path bridge (resolve module name from a DB, then load its index)
 # ---------------------------------------------------------------------------
 
 
+def _load_function_index_file(
+    idx_path: Path,
+) -> Optional[dict[str, dict[str, Any]]]:
+    """Load and sanitize a function_index.json from an explicit path."""
+    try:
+        stat = idx_path.stat()
+        mtime_ns = stat.st_mtime_ns
+    except OSError as exc:
+        log_warning(
+            f"Cannot stat function index {idx_path}: {exc}",
+            "DB_ERROR",
+        )
+        return None
+
+    cache_key = str(idx_path.resolve())
+    with _cached_function_indexes_lock:
+        cached = _cached_function_indexes.get(cache_key)
+        if cached is not None and cached[0] == mtime_ns:
+            return cached[1]
+
+    try:
+        with open(idx_path, "r", encoding="utf-8") as f:
+            parsed = json.load(f)
+    except json.JSONDecodeError as exc:
+        with _cached_function_indexes_lock:
+            _cached_function_indexes.pop(cache_key, None)
+        log_warning(
+            f"Invalid JSON in function index {idx_path}: {exc}",
+            "PARSE_ERROR",
+        )
+        return None
+    except OSError as exc:
+        with _cached_function_indexes_lock:
+            _cached_function_indexes.pop(cache_key, None)
+        log_warning(
+            f"Cannot read function index {idx_path}: {exc}",
+            "DB_ERROR",
+        )
+        return None
+
+    if not isinstance(parsed, dict):
+        with _cached_function_indexes_lock:
+            _cached_function_indexes.pop(cache_key, None)
+        log_warning(
+            f"Invalid function index {idx_path}: expected top-level object, "
+            f"got {type(parsed).__name__}",
+            "PARSE_ERROR",
+        )
+        return None
+
+    sanitized: dict[str, dict[str, Any]] = {}
+    invalid_entries = 0
+    for name, entry in parsed.items():
+        if isinstance(name, str) and isinstance(entry, dict):
+            sanitized[name] = entry
+        else:
+            invalid_entries += 1
+
+    if invalid_entries:
+        log_warning(
+            f"Skipped {invalid_entries} malformed entries in function index {idx_path}",
+            "PARSE_ERROR",
+        )
+
+    with _cached_function_indexes_lock:
+        _cached_function_indexes[cache_key] = (mtime_ns, sanitized)
+    return sanitized
+
+
 def load_function_index_for_db(db_path: str | Path) -> Optional[dict[str, dict[str, Any]]]:
     """Load the function_index for the module whose analysis DB is at *db_path*.
 
-    First attempts to infer the module name from the DB filename (avoiding a
-    full DB connection).  Falls back to opening the DB and reading
-    ``file_info.file_name`` when the filename heuristic fails.  Returns
-    ``None`` when no matching function_index.json exists.
+    Resolution order:
+
+    1. If *db_path* lives under ``extracted_dbs/``, look in the sibling
+       ``extracted_code/<stem>/function_index.json`` (works for a
+       detached extraction that is not the runtime workspace).
+    2. Infer the module name from the DB filename and load via the
+       auto-detected workspace.
+    3. Open the DB and retry with ``file_info.file_name``.
+
+    Returns ``None`` when no matching function_index.json exists.
     """
-    # Fast path: infer module name from DB filename without opening the DB.
-    # DB files follow the pattern ``<module_name>_<hex_hash>.db``
-    # (e.g. ``appinfo_dll_f2bbf324a1.db`` -> folder ``appinfo_dll``).
-    m = _DB_NAME_RE.match(Path(db_path).name)
-    if m:
-        inferred = m.group(1)
-        result = load_function_index(inferred, warn_on_missing=False)
+    from ..module_discovery import find_module_dir
+
+    path = Path(db_path)
+    inferred_ws = workspace_root_from_analysis_db(path)
+    m = _DB_NAME_RE.match(path.name)
+    inferred_name = m.group(1) if m else None
+
+    if inferred_ws is not None and inferred_name:
+        code_dir = inferred_ws / "extracted_code"
+        module_dir = find_module_dir(code_dir, inferred_name)
+        if module_dir is not None:
+            idx = module_dir / FUNCTION_INDEX_FILENAME
+            if idx.is_file():
+                loaded = _load_function_index_file(idx)
+                if loaded is not None:
+                    return loaded
+
+    if inferred_name:
+        result = load_function_index(inferred_name, warn_on_missing=False)
         if result is not None:
             return result
 
-    # Slow path: open the DB to read the authoritative file_name.
     from ..individual_analysis_db import open_individual_analysis_db
 
     try:
-        with open_individual_analysis_db(db_path) as db:
+        with open_individual_analysis_db(path) as db:
             info = db.get_file_info()
             if info and info.file_name:
+                if inferred_ws is not None:
+                    module_dir = find_module_dir(
+                        inferred_ws / "extracted_code", info.file_name
+                    )
+                    if module_dir is not None:
+                        idx = module_dir / FUNCTION_INDEX_FILENAME
+                        if idx.is_file():
+                            loaded = _load_function_index_file(idx)
+                            if loaded is not None:
+                                return loaded
                 return load_function_index(info.file_name)
     except (json.JSONDecodeError, OSError) as exc:
         log_warning(

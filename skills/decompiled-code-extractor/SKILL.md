@@ -31,8 +31,10 @@ are purely data retrieval tools.
 ### Finding a Module DB
 
 ```bash
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py appinfo.dll
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list --json
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module appinfo.dll --json
+# detached extraction:
+# find_module_db.py --module appinfo.dll --json --workspace-root <extraction>
 ```
 
 ### Locating the Target Function
@@ -50,7 +52,7 @@ Functions come from two sources:
 - Use the utility scripts in `scripts/` to extract function data
 - Each function record has `decompiled_code`, `assembly_code`, signatures, xrefs, strings, and more
 
-**3. Function index** (fastest): `python .claude/skills/function-index/scripts/lookup_function.py <name>` resolves the function name to its .cpp file path across all modules. Use `--app-only` to skip library boilerplate.
+**3. Function index** (fastest): `python .claude/skills/function-index/scripts/lookup_function.py <name> --json` resolves the function name to its `.cpp` path across all modules. Add `--workspace-root <extraction>` when the extraction is not this overlay. After lookup, extract with `--id`. Use `--app-only` to skip library boilerplate.
 
 **4. Unified search** (broadest): When you don't know whether the target is a function name, string literal, API call, or class name, use the unified search to check all dimensions at once:
 
@@ -69,34 +71,39 @@ All scripts auto-resolve workspace root and `.claude/helpers/` imports. Run from
 ### find_module_db.py -- Map Module Name to Analysis DB (Start Here)
 
 ```bash
-# Find DB for a specific module
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py appinfo.dll
+# Find DB for a specific module (machine: --json)
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module appinfo.dll --json
 
 # List all analyzed modules
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list --json
 
 # Search by extension
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --ext .dll
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --ext .dll --json
+
+# Detached extraction ( --module alone is not enough )
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module appinfo.dll --json --workspace-root <extraction>
 ```
+
+`--json` is `emit_json_list("modules", [{file_name, file_extension, status, analysis_db_path}])`. There is **no** top-level `db_path`. Take `modules[0].analysis_db_path` and prefix `extracted_dbs/` under the extraction root.
 
 ### list_functions.py -- List or Search Functions in a Module DB
 
 ```bash
 # List all functions
-python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/appinfo_dll_e98d25a9e8.db
+python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/appinfo_dll_e98d25a9e8.db --json
 
 # Search by name pattern with signatures
-python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/appinfo_dll_e98d25a9e8.db --search "Check" --with-signatures
+python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/appinfo_dll_e98d25a9e8.db --search "Check" --with-signatures --json
 
 # Only functions with decompiled code
-python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/cmd_exe_6d109a3a00.db --has-decompiled
+python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/cmd_exe_6d109a3a00.db --has-decompiled --json
 ```
 
 ### extract_function_data.py -- Extract All Data for a Function
 
 ```bash
-# By function name
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db AiCheckSecureApplicationDirectory
+# By function name (preferred: --function)
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db --function AiCheckSecureApplicationDirectory --json
 
 # By function ID (from list_functions.py output)
 python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db --id 124
@@ -105,7 +112,26 @@ python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py
 python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/cmd_exe_6d109a3a00.db --search "BatLoop"
 ```
 
-Output includes: signatures, decompiled C++, assembly, string literals, outbound/inbound xrefs, vtable contexts, global variable accesses, stack frame, and loop analysis.
+| Field | Notes |
+|-------|-------|
+| `decompiled_code`, `assembly_code` | Bodies. Wrong names `decompiled` / `assembly` / `code` come back empty. |
+| `outbound_xrefs`, `inbound_xrefs` | Wrong name `xrefs` is empty. |
+| `string_literals` | Wrong name `strings` is empty. |
+| `function_name`, `function_id`, `mangled_name` | IDs from the analysis DB |
+| `function_signature`, `function_signature_extended` | |
+| `vtable_contexts`, `global_var_accesses`, `stack_frame`, `loop_analysis` | |
+| `function_address`, `function_end_address`, `function_size`, `function_flags` | v3; `null` on v1 / migrated NULL. Never treat `function_id` as an EA. |
+| `db_path` | CLI extra (absolute analysis DB) |
+| `slice_applied` | Only with `--slice START:END` (1-indexed inclusive). `START < 1` is `INVALID_ARGS`. |
+
+v3 assembly lines typically have an EA prefix. `start_address` / `function_address_column_present` are FunctionRecord internals, not extract `--json` keys.
+
+| Wrong name | Correct name |
+|------------|--------------|
+| `assembly` | `assembly_code` |
+| `decompiled` / `code` | `decompiled_code` |
+| `xrefs` | `outbound_xrefs` or `inbound_xrefs` |
+| `strings` | `string_literals` |
 
 ## Workflows
 
@@ -119,19 +145,21 @@ Extraction Progress:
 **Step 1**: Locate the module database.
 
 ```bash
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py <module_name>
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module <module_name> --json
+# detached: add --workspace-root <extraction>
 ```
 
 **Step 2**: Find the target function by name or search pattern.
 
 ```bash
-python .claude/skills/decompiled-code-extractor/scripts/list_functions.py <db_path> --search "<pattern>"
+python .claude/skills/decompiled-code-extractor/scripts/list_functions.py <db_path> --search "<pattern>" --json
 ```
 
 **Step 3**: Extract the full function record.
 
 ```bash
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> <function_name> --json
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --function <function_name> --json
+# class / ID list: agents/code-lifter/scripts/batch_extract.py <db_path> --class ClassName --json
 ```
 
 ### Workflow 2: "List all functions in a module"
@@ -142,7 +170,7 @@ python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py
 **Step 1**: Locate the module database.
 
 ```bash
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py <module_name>
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module <module_name> --json
 ```
 
 **Step 2**: List all functions, optionally filtering to those with decompiled code.
@@ -153,8 +181,9 @@ python .claude/skills/decompiled-code-extractor/scripts/list_functions.py <db_pa
 
 ### discover_workspace_ipc.py -- Discover Workspace IPC Servers
 
-Intersect workspace modules with the COM, RPC, and WinRT indexes to find
-which modules implement IPC servers.
+Intersect overlay workspace modules with the COM, RPC, and WinRT indexes to find
+which modules implement IPC servers. Overlay-relative only -- do not use for a
+detached extraction (no `--workspace-root`).
 
 ```bash
 python .claude/skills/decompiled-code-extractor/scripts/discover_workspace_ipc.py --json

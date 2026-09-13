@@ -252,7 +252,7 @@ from helpers import open_individual_analysis_db
 
 with open_individual_analysis_db("extracted_dbs/module_hash.db") as db:
     fi = db.get_file_info()
-    print(fi.parsed_imports)
+    print(db.get_imports())  # flat PE import rows (v3 table or JSON fallback)
 ```
 
 ## Performance

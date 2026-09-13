@@ -2,8 +2,13 @@
 description: Canonical patterns for invoking skill scripts -- DB path resolution, function lookup, and common pitfalls
 globs:
   - ".claude/skills/*/scripts/*.py"
+  - "skills/*/scripts/*.py"
   - ".claude/agents/*/scripts/*.py"
+  - "agents/*/scripts/*.py"
   - ".claude/commands/*.md"
+  - "commands/*.md"
+  - ".claude/helpers/**/*.py"
+  - "helpers/**/*.py"
 alwaysApply: true
 ---
 
@@ -69,13 +74,24 @@ Key field for the module list is **`workspace_modules`** -- there is
 
 ```bash
 python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py <module_name> --json
-# Example: find_module_db.py shell32.dll --json
-# Returns: { "status": "ok", "db_path": "extracted_dbs/shell32_dll_abc123.db", ... }
+# or: find_module_db.py --module <module_name> --json
+# detached extraction:
+# find_module_db.py --module <name> --json --workspace-root <extraction>
+# find_module_db.py --module <name> --json --db <extraction>/extracted_dbs/analyzed_files.db
 ```
+
+`--json` always uses `emit_json_list("modules", [{file_name, file_extension, status, analysis_db_path}])`.
+There is **no** top-level `db_path`. `analysis_db_path` is the tracking-DB
+filename (e.g. `wesp_sys_0d25567514.db`), not an absolute path. Prefix
+`extracted_dbs/` under the extraction root (`--workspace-root` when detached).
+`--module` is only a name alias; it does not select a detached workspace.
 
 `<module_name>` is a positional argument (e.g. `appinfo.dll`, `cmd.exe`).
 The script does **not** support `--search` -- use the exact filename or a
 recognizable substring.
+
+Installed overlay paths start with `.claude/`. In this source checkout the
+same scripts live under `skills/` and `helpers/`.
 
 ### Common mistakes to avoid
 
@@ -101,6 +117,8 @@ recognizable substring.
 | `extract_function_data.py ... --json 2>/dev/null \| python -c "...d.get('assembly'...)"` | Triples the failure modes: `2>/dev/null` hides errors, `\| python -c` violates JSON convention, and `assembly` is the **wrong field name** (returns `None` silently) | Run `extract_function_data.py <db_path> --function <name> --json` standalone and read Shell output directly; the correct fields are **`assembly_code`** and **`decompiled_code`** |
 | `extract_function_data.py ... --json \| python -c "...d['decompiled']..."` | `decompiled` does not exist; the field is **`decompiled_code`** | Use the correct field name from the schema below |
 | `list_functions.py <db_path> --search "X" --json 2>/dev/null \| python -c "...json.load(stdin)..."` | When `--search` finds no matches, `emit_error(NO_DATA)` writes to **stderr** and exits 1 with **empty stdout**. `2>/dev/null` hides the only diagnostic; `json.load()` gets empty bytes and throws `JSONDecodeError: Expecting value: line 1 column 1 (char 0)`. Same applies to `extract_function_data.py --search` and any `--search ... --json` script with no matches. | Run the script standalone (`--json`, no pipe, no redirect); a `NO_DATA` exit (code 1) means zero matches -- treat as empty result and continue |
+| `PYTHONPATH=a:b` on Windows | Windows uses `;` as the path separator | `PYTHONPATH=a;b` |
+| Truncating `--json` in a pipe | Large extract payloads get cut; wrong keys look empty | Run standalone; persist to a file if needed |
 
 ## extract_function_data.py Output Schema
 
@@ -122,8 +140,18 @@ vtable_contexts          array    vtable slot information (for virtual methods)
 global_var_accesses      array    Global variables read or written
 stack_frame              object   { args_size, local_vars_size, ... }
 loop_analysis            object   { loop_count, loops: [...] }
+function_address         int|null v3-fresh start EA; null on v1 / v3-migrated NULL
+function_end_address     int|null v3 end EA
+function_size            int|null v3 size
+function_flags           int|null v3 flags
 db_path                  string   Resolved absolute path to the analysis DB
+slice_applied            object   only when --slice START:END: {start, end, total_dec_lines, total_asm_lines}
 ```
+
+`--slice START:END` is 1-indexed inclusive. `START < 1` is `INVALID_ARGS`.
+`end` in `slice_applied` is the requested END even when a field is shorter.
+v3 assembly lines typically start with an EA prefix (`has_ea_prefix`).
+Do not document `start_address` or `function_address_column_present` as extract JSON keys.
 
 **CRITICAL — wrong names that return `null`/`None` or `"NO ASSEMBLY"`:**
 
@@ -154,8 +182,16 @@ When the user names a function but not a module, do **not** guess the
 module. Search across all modules first:
 
 ```bash
-python .claude/skills/function-index/scripts/lookup_function.py "<function_name_or_fragment>"
+python .claude/skills/function-index/scripts/lookup_function.py "<function_name_or_fragment>" --json
+# detached: add --workspace-root <extraction>
+# batch:    --from-file names.txt --json   (requires --json; emit_json object
+#           with total/resolved/unresolved/functions/unresolved_names/by_function_id)
+#           --skip-library defaults off
 ```
+
+`--json` exact lookup emits `{status, results: [...]}`. Each result has
+`function_name`, `module`, `file_path`, `function_id` (DB-authoritative, or
+null). After lookup, extract with `extract_function_data.py <db_path> --id <N> --json`.
 
 This returns the module and .cpp file path for every match. Use the module
 name from the result to resolve `<db_path>` via `find_module_db.py`, then
@@ -165,7 +201,10 @@ For broader searches (strings, APIs, classes -- not just function names):
 
 ```bash
 python .claude/helpers/unified_search.py --all --query "<term>" --json
+# detached: add --workspace-root <extraction>  (--all without it lists this overlay)
 ```
+
+Diagnose a detached tree with `python .claude/helpers/health_check.py --workspace <extraction> --json` (this flag is `--workspace`, not `--workspace-root`). `discover_workspace_ipc.py` and `ipc_index_inspect.py` are overlay/CWD diagnostics -- `--edges` uses `Path.cwd()`. Do not use them as detached extractors.
 
 ## Canonical Script Signatures (Quick Reference)
 
@@ -180,15 +219,21 @@ directory. Invoke with the full relative path, e.g.
 `.claude/skills/decompiled-code-extractor/scripts/find_module_db.py`.
 
 ```
-find_module_db.py           <module_name> | --list | --ext <ext>  [--json]
+find_module_db.py           <module_name> | --module <name> | --list | --ext <ext>  [--workspace-root PATH | --db TRACKING] [--json]
 list_functions.py           <db_path> [--search "<pattern>"] [--with-signatures] [--has-decompiled] [--limit N] [--json]
-extract_function_data.py    <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json]
+extract_function_data.py    <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json] [--slice START:END]
+lookup_function.py          <name> | --search <pattern> | --from-file PATH  [--module NAME] [--workspace-root PATH] [--json]
+resolve_function_file.py    <name> [--module NAME] [--workspace-root PATH] [--json]
+validate_command_args.py    <command> --module <name> [--workspace-root PATH] [--function NAME] [--json]
+unified_search.py           <db_path> | --all --query TERM [--workspace-root PATH] [--json]
 classify_function.py        <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json]
 build_dossier.py            <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json]
 triage_summary.py           <db_path> [--top N] [--app-only] [--json]
 discover_entrypoints.py     <db_path> [--json]
-discover_workspace_ipc.py   [--type com|rpc|winrt] [--json]          # in decompiled-code-extractor
+discover_workspace_ipc.py   [--type com|rpc|winrt] [--json]          # overlay-only; not for detached
 ```
+
+Diagnose a detached extraction with `health_check.py --workspace PATH` (not `--workspace-root`).
 
 ### Callgraph tracer
 
@@ -336,6 +381,9 @@ python .claude/helpers/ipc_index_inspect.py --com | --rpc | --winrt [--module <n
 python .claude/helpers/ipc_index_inspect.py --edges [--json]
 python .claude/helpers/ipc_index_inspect.py --check-hosts [--json]
 ```
+
+Overlay/CWD diagnostic only. `--edges` uses `Path.cwd()`. Do not use this
+for a detached extraction.
 
 Use for verifying IPC index state, checking module attribution (e.g.
 confirming no servers are misattributed to svchost.exe), and inspecting

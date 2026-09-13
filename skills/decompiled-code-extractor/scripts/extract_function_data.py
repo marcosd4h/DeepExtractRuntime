@@ -38,14 +38,9 @@ from _common import (
     resolve_db_path,
 )
 from helpers import resolve_function, search_functions_by_pattern
-from helpers.errors import ErrorCode, db_error_handler, emit_error, safe_parse_args
+from helpers.errors import ErrorCode, ScriptError, db_error_handler, emit_error, safe_parse_args
+from helpers.extract_payload import function_record_to_extract_dict, parse_slice_spec
 from helpers.json_output import emit_json
-
-
-def _strip_keys(obj, keys):
-    if isinstance(obj, dict):
-        return {k: v for k, v in obj.items() if k not in keys}
-    return obj
 
 
 def _format_json(obj: object) -> str:
@@ -119,28 +114,36 @@ def search_functions(db_path: str, pattern: str, *, as_json: bool = False) -> No
             print(f"\nUse --id <ID> to extract full data for a specific function.")
 
 
-def _build_function_dict(func, db_path: str) -> dict:
+def _build_function_dict(
+    func,
+    db_path: str,
+    *,
+    slice_range: tuple[int, int] | None = None,
+) -> dict:
     """Build a JSON-serialisable dict with all lifting data for a function."""
-    return {
-        "function_id": func.function_id,
-        "function_name": func.function_name,
-        "function_signature": func.function_signature,
-        "function_signature_extended": func.function_signature_extended,
-        "mangled_name": func.mangled_name,
-        "decompiled_code": func.decompiled_code,
-        "assembly_code": func.assembly_code,
-        "string_literals": parse_json_safe(func.string_literals),
-        "outbound_xrefs": parse_json_safe(func.simple_outbound_xrefs),
-        "inbound_xrefs": parse_json_safe(func.simple_inbound_xrefs),
-        "vtable_contexts": parse_json_safe(func.vtable_contexts),
-        "global_var_accesses": parse_json_safe(func.global_var_accesses),
-        "stack_frame": _strip_keys(parse_json_safe(func.stack_frame), {"has_canary"}),
-        "loop_analysis": parse_json_safe(func.loop_analysis),
-        "db_path": db_path,
-    }
+    result = function_record_to_extract_dict(
+        func,
+        slice_range=slice_range,
+        strip_has_canary=True,
+    )
+    result["db_path"] = db_path
+    return result
 
 
-def extract_function(db_path: str, function_name: str | None = None, function_id: int | None = None, as_json: bool = False) -> None:
+def _fmt_addr(value: int | None) -> str | None:
+    if value is None:
+        return None
+    return f"0x{value:X}"
+
+
+def extract_function(
+    db_path: str,
+    function_name: str | None = None,
+    function_id: int | None = None,
+    as_json: bool = False,
+    *,
+    slice_range: tuple[int, int] | None = None,
+) -> None:
     function_index = load_function_index_for_db(db_path)
     # Pre-filter index to decompiled-only for partial matching
     decompiled_index = filter_decompiled(function_index, decompiled=True) if function_index else None
@@ -162,8 +165,9 @@ def extract_function(db_path: str, function_name: str | None = None, function_id
 
             assert func is not None
 
+            data = _build_function_dict(func, db_path, slice_range=slice_range)
             if as_json:
-                emit_json(_build_function_dict(func, db_path))
+                emit_json(data)
                 return
 
         # Header
@@ -171,6 +175,16 @@ def extract_function(db_path: str, function_name: str | None = None, function_id
         print(f"  FUNCTION DATA FOR LIFTING")
         print(f"  Function: {func.function_name}")
         print(f"  ID: {func.function_id}")
+        addr = _fmt_addr(func.function_address)
+        end_addr = _fmt_addr(func.function_end_address)
+        if addr is not None:
+            print(f"  Address: {addr}")
+        if end_addr is not None:
+            print(f"  End: {end_addr}")
+        if func.function_size is not None:
+            print(f"  Size: {func.function_size}")
+        if func.function_flags is not None:
+            print(f"  Flags: {func.function_flags}")
         print(f"  DB: {db_path}")
         print(f"{'#' * 80}")
 
@@ -179,9 +193,9 @@ def extract_function(db_path: str, function_name: str | None = None, function_id
         _print_section("FUNCTION SIGNATURE (extended)", func.function_signature_extended)
         _print_section("MANGLED NAME", func.mangled_name)
 
-        # Primary inputs
-        _print_section("DECOMPILED C++ CODE", func.decompiled_code)
-        _print_section("ASSEMBLY CODE", func.assembly_code)
+        # Primary inputs (sliced when --slice is set)
+        _print_section("DECOMPILED C++ CODE", data.get("decompiled_code"))
+        _print_section("ASSEMBLY CODE", data.get("assembly_code"))
 
         # Context data
         strings = parse_json_safe(func.string_literals)
@@ -241,18 +255,41 @@ def main() -> None:
     group.add_argument("--search", dest="search_pattern", help="Search for functions matching a pattern")
     parser.add_argument("function_name_pos", nargs="?", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="Output as JSON")
+    parser.add_argument(
+        "--slice",
+        dest="slice_spec",
+        metavar="START:END",
+        help="1-indexed inclusive line range for decompiled_code and assembly_code",
+    )
     args = safe_parse_args(parser)
     if args.function_name_pos and not args.function_name:
         args.function_name = args.function_name_pos
+
+    slice_range = None
+    if args.slice_spec:
+        try:
+            slice_range = parse_slice_spec(args.slice_spec)
+        except ScriptError as exc:
+            emit_error(str(exc), exc.code)
 
     db_path = resolve_db_path(args.db_path)
 
     if args.search_pattern:
         search_functions(db_path, args.search_pattern, as_json=args.json)
     elif args.function_id is not None:
-        extract_function(db_path, function_id=args.function_id, as_json=args.json)
+        extract_function(
+            db_path,
+            function_id=args.function_id,
+            as_json=args.json,
+            slice_range=slice_range,
+        )
     elif args.function_name:
-        extract_function(db_path, function_name=args.function_name, as_json=args.json)
+        extract_function(
+            db_path,
+            function_name=args.function_name,
+            as_json=args.json,
+            slice_range=slice_range,
+        )
     else:
         emit_error("Provide a function name, --id, or --search", ErrorCode.INVALID_ARGS)
 

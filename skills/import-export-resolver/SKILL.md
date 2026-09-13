@@ -20,8 +20,9 @@ depends_on: ["decompiled-code-extractor"]
 
 Resolve PE-level import and export relationships across all analyzed
 modules. This skill works from the PE import/export tables stored in
-`file_info.imports` and `file_info.exports` -- the authoritative record
-of what the Windows loader resolves at load time.
+`file_info.imports` / the v3 `imports` table and `file_info.exports` --
+the authoritative record of what the Windows loader resolves at load time.
+Prefer `db.get_imports()` when reading from a per-module SQLite DB.
 
 This is distinct from code-level xrefs (`simple_outbound_xrefs`) that
 `callgraph-tracer` uses. PE tables are ground truth for loader-level
@@ -41,9 +42,11 @@ call chains.
 
 ### SQLite Databases (primary)
 
-- `file_info.imports` -- PE import table (JSON). Each entry has
-  `module_name`, `functions[]` with `function_name`, `is_delay_loaded`,
-  `ordinal`. API-set names are resolved to real DLLs.
+- `imports` table (schema v3) or `file_info.imports` JSON -- PE import
+  table. Use `db.get_imports()` for a flat row per imported function.
+  Nested JSON still has `module_name` + `functions[]` with
+  `function_name`, `is_delay_loaded`, `ordinal`. `is_api_set` means
+  resolved name != raw name (including a `.dll` suffix), not "API-set DLL".
 - `file_info.exports` -- PE export table (JSON). Each entry has
   `function_name`, `ordinal`, `is_forwarded`, `forwarded_to`.
 - `analyzed_files.db` -- tracking DB for module discovery.

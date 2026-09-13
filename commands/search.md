@@ -77,6 +77,8 @@ If validation fails, report the errors and stop. On success, use `result.resolve
 
    # JSON output
    python .claude/helpers/unified_search.py <db_path> --query <term> --json
+   # After a name hit, extract the body with:
+   # python skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --id <N> --json
    ```
 
    Available modes: `substring` (default), `regex`, `fuzzy`. Shorthand flags: `--regex`, `--fuzzy`.

@@ -133,6 +133,33 @@ class FunctionRecord:
     loop_analysis: Optional[str]
     analysis_errors: Optional[str]
     created_at: Optional[str]
+    # v3 schema columns (absent on v1 DBs; _row_to_function passes None
+    # when the columns are missing). function_id is sequential on
+    # v3-fresh DBs and is NOT a start address.
+    function_address: Optional[int] = None
+    function_end_address: Optional[int] = None
+    function_size: Optional[int] = None
+    function_flags: Optional[int] = None
+    # True when the functions table has a function_address column.
+    # Distinguishes v1 (column absent; function_id IS the EA) from
+    # v3-migrated (column present but NULL; sequential id is not an EA).
+    function_address_column_present: bool = False
+
+    @cached_property
+    def start_address(self) -> Optional[int]:
+        """The function's start address across schema versions.
+
+        - v3-fresh: ``function_address`` is the authoritative start EA.
+        - v1: the ``function_address`` column is absent and
+          ``function_id`` IS the start EA.
+        - v3-migrated: the column exists but the value may be NULL.
+          Sequential ``function_id`` must not be treated as an EA.
+        """
+        if self.function_address is not None:
+            return self.function_address
+        if not self.function_address_column_present:
+            return self.function_id
+        return None
 
     @cached_property
     def parsed_inbound_xrefs(self) -> Optional[Any]:

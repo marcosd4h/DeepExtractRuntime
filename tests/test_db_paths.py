@@ -15,6 +15,8 @@ from helpers.db_paths import (
     resolve_tracking_db,
     safe_long_path,
     safe_makedirs,
+    workspace_root_from_analysis_db,
+    workspace_root_from_tracking_db,
 )
 
 
@@ -159,3 +161,24 @@ class TestSafeMakedirs:
     def test_returns_path(self, tmp_path):
         result = safe_makedirs(tmp_path / "new_dir")
         assert isinstance(result, Path)
+
+
+class TestWorkspaceRootFromAnalysisDb:
+
+    def test_extracted_dbs_parent(self, tmp_path):
+        db = tmp_path / "extracted_dbs" / "mod_abc123.db"
+        db.parent.mkdir()
+        db.write_bytes(b"")
+        assert workspace_root_from_analysis_db(db) == tmp_path.resolve()
+
+    def test_unrelated_path_returns_none(self, tmp_path):
+        db = tmp_path / "other" / "mod.db"
+        db.parent.mkdir()
+        db.write_bytes(b"")
+        assert workspace_root_from_analysis_db(db) is None
+
+    def test_tracking_db_sibling(self, tmp_path):
+        track = tmp_path / "extracted_dbs" / "analyzed_files.db"
+        track.parent.mkdir()
+        track.write_bytes(b"")
+        assert workspace_root_from_tracking_db(track) == tmp_path.resolve()

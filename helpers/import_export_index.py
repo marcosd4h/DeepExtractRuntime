@@ -273,7 +273,11 @@ class ImportExportIndex:
         db_path: str, file_name: str,
     ) -> tuple[list[ExportEntry], list[ImportEntry]]:
         """Read imports/exports from a per-module SQLite analysis DB."""
-        from .individual_analysis_db import open_individual_analysis_db
+        from .individual_analysis_db import (
+            import_function_name,
+            import_source_dll,
+            open_individual_analysis_db,
+        )
 
         with open_individual_analysis_db(db_path) as db:
             fi = db.get_file_info()
@@ -282,7 +286,20 @@ class ImportExportIndex:
             exports = _parse_exports_list(
                 fi.parsed_exports, file_name, db_path,
             )
-            imports = _parse_imports_list(fi.parsed_imports, file_name)
+            imports: list[ImportEntry] = []
+            for row in db.get_imports():
+                fn = import_function_name(row)
+                src = import_source_dll(row)
+                if not fn or not src:
+                    continue
+                ordinal = row.get("ordinal")
+                imports.append(ImportEntry(
+                    importing_module=file_name,
+                    source_module=src,
+                    function_name=fn,
+                    is_delay_loaded=bool(row.get("is_delay_loaded")),
+                    ordinal=int(ordinal) if ordinal is not None else 0,
+                ))
         return exports, imports
 
     @staticmethod
@@ -339,7 +356,7 @@ class ImportExportIndex:
 
     # -- Serialization / deserialization ----------------------------
 
-    _CACHE_VERSION = 1
+    _CACHE_VERSION = 2
     _CACHE_OPERATION = "import_export_index_full"
 
     def _serialize_index(self) -> dict[str, Any]:

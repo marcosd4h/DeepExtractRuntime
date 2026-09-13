@@ -21,6 +21,36 @@ if TYPE_CHECKING:
     from .individual_analysis_db import FunctionRecord, IndividualAnalysisDB
 
 
+def lookup_db_function_id(
+    db: IndividualAnalysisDB,
+    name: str,
+) -> Optional[int]:
+    """Return the DB-authoritative ``function_id`` for *name*, or ``None``.
+
+    Resolution order: case-insensitive ``function_name``, then
+    ``mangled_name``. When multiple rows match, keep only casefold-exact
+    hits on either column. Returns ``None`` when zero or still more than
+    one row remains (never invents or returns a stale index ID).
+    """
+    if not name:
+        return None
+    results = db.get_function_by_name(name)
+    if not results:
+        results = db.get_function_by_mangled_name(name)
+    if len(results) == 1:
+        return results[0].function_id
+    if len(results) > 1:
+        wanted = name.casefold()
+        exact = [
+            r for r in results
+            if (r.function_name or "").casefold() == wanted
+            or (r.mangled_name or "").casefold() == wanted
+        ]
+        if len(exact) == 1:
+            return exact[0].function_id
+    return None
+
+
 def resolve_function(
     db: IndividualAnalysisDB,
     *,

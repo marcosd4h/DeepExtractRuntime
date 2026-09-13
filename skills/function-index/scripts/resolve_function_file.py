@@ -41,6 +41,7 @@ import json
 import sys
 
 from _common import (
+    apply_db_function_ids,
     get_files,
     get_function_id,
     get_primary_file,
@@ -57,18 +58,19 @@ from helpers.json_output import emit_json_list
 def resolve_single(
     function_name: str,
     module_name: str | None = None,
+    workspace_root: str | None = None,
 ) -> list[dict]:
     """Resolve a single function name to its file path(s)."""
     results: list[dict] = []
-    modules = [module_name] if module_name else list_extracted_modules()
+    modules = [module_name] if module_name else list_extracted_modules(workspace_root)
 
     for mod in modules:
-        index = load_function_index(mod)
+        index = load_function_index(mod, workspace_root=workspace_root)
         if index is None:
             continue
         if function_name in index:
             entry = index[function_name]
-            mod_dir = resolve_module_dir(mod)
+            mod_dir = resolve_module_dir(mod, workspace_root)
             entry_files = get_files(entry)
             primary = entry_files[0] if entry_files else None
             if primary is None:
@@ -92,16 +94,17 @@ def resolve_single(
 def resolve_batch(
     names: list[str],
     module_name: str | None = None,
+    workspace_root: str | None = None,
 ) -> list[dict]:
     """Resolve multiple function names at once."""
     results: list[dict] = []
-    modules = [module_name] if module_name else list_extracted_modules()
+    modules = [module_name] if module_name else list_extracted_modules(workspace_root)
 
     for mod in modules:
-        index = load_function_index(mod)
+        index = load_function_index(mod, workspace_root=workspace_root)
         if index is None:
             continue
-        mod_dir = resolve_module_dir(mod)
+        mod_dir = resolve_module_dir(mod, workspace_root)
         for name in names:
             if name in index:
                 entry = index[name]
@@ -128,13 +131,14 @@ def resolve_batch(
 def resolve_by_file(
     cpp_file: str,
     module_name: str,
+    workspace_root: str | None = None,
 ) -> list[dict]:
     """List all functions in a specific .cpp file."""
-    index = load_function_index(module_name)
+    index = load_function_index(module_name, workspace_root=workspace_root)
     if index is None:
         return []
 
-    mod_dir = resolve_module_dir(module_name)
+    mod_dir = resolve_module_dir(module_name, workspace_root)
     file_path = str(mod_dir / cpp_file) if mod_dir else cpp_file
 
     results: list[dict] = []
@@ -165,6 +169,11 @@ def main() -> None:
     parser.add_argument("--names", help="Comma-separated list of function names to resolve")
     parser.add_argument("--file", dest="cpp_file", help="List functions in a specific .cpp file")
     parser.add_argument("--module", help="Restrict to a specific module")
+    parser.add_argument(
+        "--workspace-root",
+        dest="workspace_root",
+        help="Extraction root containing extracted_code/ and extracted_dbs/",
+    )
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     args = safe_parse_args(parser)
     if args.function_name_pos and not args.function_name:
@@ -176,12 +185,22 @@ def main() -> None:
     if args.cpp_file:
         if not args.module:
             emit_error("--file requires --module", ErrorCode.INVALID_ARGS)
-        results = resolve_by_file(args.cpp_file, args.module)
+        results = resolve_by_file(
+            args.cpp_file, args.module, workspace_root=args.workspace_root
+        )
     elif args.names:
         name_list = [n.strip() for n in args.names.split(",") if n.strip()]
-        results = resolve_batch(name_list, module_name=args.module)
+        results = resolve_batch(
+            name_list, module_name=args.module, workspace_root=args.workspace_root
+        )
     else:
-        results = resolve_single(args.function_name, module_name=args.module)
+        results = resolve_single(
+            args.function_name,
+            module_name=args.module,
+            workspace_root=args.workspace_root,
+        )
+
+    apply_db_function_ids(results, workspace_root=args.workspace_root)
 
     if args.json:
         emit_json_list("results", results)

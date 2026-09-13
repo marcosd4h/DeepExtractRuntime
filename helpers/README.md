@@ -117,9 +117,12 @@ All connections enforce `PRAGMA query_only = ON`.
 | Operation | Helper | Module |
 |-----------|--------|--------|
 | Open per-module analysis DB | `open_individual_analysis_db(db_path)` | `individual_analysis_db` |
+| Read PE imports (v3 table / JSON fallback) | `db.get_imports()` | `individual_analysis_db` |
+| Read globals (v3 table) | `db.get_globals()` | `individual_analysis_db` |
 | Open tracking DB (module index) | `open_analyzed_files_db(db_path)` | `analyzed_files_db` |
 | Resolve DB path from module name | `resolve_db_path_auto(db_path)` | `db_paths` |
 | Resolve tracking DB path | `resolve_tracking_db_auto(workspace)` | `db_paths` |
+| Infer workspace from analysis DB | `workspace_root_from_analysis_db(db_path)` | `db_paths` |
 | Windows long-path support | `safe_long_path(path)` | `db_paths` |
 | Escape SQL LIKE meta-characters | `escape_like(value)` / `LIKE_ESCAPE` | `sql_utils` |
 
@@ -138,6 +141,9 @@ Look up, search, filter, and batch-resolve functions.
 | Lookup in index | `lookup_function(index, name)` | `function_index` |
 | Batch resolve multiple functions | `batch_resolve_functions(db, ids)` | `batch_operations` |
 | Batch extract function data | `batch_extract_function_data(db, ids)` | `batch_operations` |
+| Canonical extract row | `function_record_to_extract_dict(func)` / `EXTRACT_ROW_KEYS` | `extract_payload` |
+| DB-authoritative function id | `lookup_db_function_id(db, name)` | `function_resolver` |
+| Command preflight CLI | `python helpers/validate_command_args.py <cmd> --module <name> [--workspace-root PATH] --json` | `validate_command_args` |
 | Filter application-only functions | `filter_application_functions(index)` | `function_index` |
 | Check if function is library code | `is_library_function(entry)` | `function_index` |
 
@@ -340,6 +346,7 @@ Helpers for parsing decompiled code, assembly, mangled names, and types.
 | Parse class from mangled name | `parse_class_from_mangled(name)` | `mangled_names` |
 | Extract function calls from source | `extract_function_calls(source)` | `decompiled_parser` |
 | Split function arguments | `split_arguments(arg_string)` | `decompiled_parser` |
+| Strip v3 `0x<EA>` assembly prefixes | `strip_ea_prefix(line)` | `assembly_prefix` |
 | Scan struct accesses (assembly) | `scan_assembly_struct_accesses(asm)` | `struct_scanner` |
 | Batch struct scanning | `scan_batch_struct_accesses(funcs)` | `struct_scanner` |
 | Merge scanned struct fields | `merge_scanned_struct_fields(fields)` | `struct_scanner` |

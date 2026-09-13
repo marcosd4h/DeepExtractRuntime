@@ -186,3 +186,37 @@ def get_tracking_db_path(extracted_dbs_dir: Path) -> Optional[Path]:
     """Return the tracking DB path if it exists, else ``None``."""
     path = extracted_dbs_dir / TRACKING_DB_NAME
     return path if path.is_file() else None
+
+
+def find_module_dir(
+    extracted_code_dir: Path,
+    module_name: str,
+) -> Optional[Path]:
+    """Resolve a module directory under ``extracted_code/``.
+
+    Tries exact name, ``stem.ext`` -> ``stem_ext``, case-insensitive
+    match, then dot/underscore-normalized match.  Returns ``None``
+    when *extracted_code_dir* is missing or no directory matches.
+    """
+    if not module_name or not extracted_code_dir.is_dir():
+        return None
+
+    candidate = extracted_code_dir / module_name
+    if candidate.is_dir():
+        return candidate
+
+    if "." in module_name:
+        stem, ext = module_name.rsplit(".", 1)
+        sanitized = extracted_code_dir / f"{stem}_{ext}"
+        if sanitized.is_dir():
+            return sanitized
+
+    lower = module_name.lower()
+    normalized = lower.replace(".", "_")
+    for entry in extracted_code_dir.iterdir():
+        if not entry.is_dir():
+            continue
+        name_lower = entry.name.lower()
+        if name_lower == lower or name_lower.replace(".", "_") == normalized:
+            return entry
+    return None

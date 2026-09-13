@@ -29,7 +29,7 @@ Individual analysis DBs in `extracted_dbs/` provide:
 - `file_info.entry_point` -- PE-detected entry points
 - `file_info.exports` -- All exported functions with signatures
 - `file_info.tls_callbacks` -- TLS callback metadata with threat scoring
-- `file_info.imports` -- Imported APIs (used for API pattern detection)
+- `db.get_imports()` / `file_info.imports` -- Imported APIs (flat rows from the v3 table or nested JSON complement)
 - `functions.simple_outbound_xrefs` -- Callgraph edges for reachability analysis
 - `functions.vtable_contexts` -- COM/WRL vtable reconstructions
 - `functions.dangerous_api_calls` -- Dangerous API sinks per function

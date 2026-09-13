@@ -25,18 +25,37 @@ Stop and verify all six:
    double quotes or use forward slashes. This is critical for agent-tools
    output paths on Windows.
 
+## Resolve-Before-Invoke (HARD)
+
+Before running any skill or helper script that needs a module or analysis DB:
+
+1. Resolve the module/DB first with
+   `python helpers/validate_command_args.py <command> --module <name> --json`
+   or
+   `python skills/decompiled-code-extractor/scripts/find_module_db.py --list --json`
+   (installed overlay: prefix `.claude/`). When the extraction is **not**
+   this runtime overlay, pass `--workspace-root <extraction>` or
+   `find_module_db.py --db <extraction>/extracted_dbs/analyzed_files.db`.
+2. Take the script path from this table or `script-invocation-guide` — never invent paths.
+3. Take flags and JSON keys from `script-invocation-guide` — never invent them.
+4. Then invoke. Do not guess `<db_path>`.
+
+`--module` is only a name alias. It does **not** select a detached extraction.
+
 ## Data Access Decision Tree
 
 Before fetching any data, determine which tool to use:
 
 | What you need | How to get it |
 |---|---|
+| One function's decompiled C/C++ **and** assembly (plus xrefs, strings, stack) | **`extract_function_data.py <db_path> --function <name> --json`** or `--id <N>`. Fallback to the `.cpp` file only if the analysis DB is absent. |
+| Function name → module / `.cpp` path (index, not the body) | `lookup_function.py <name> --json` or `resolve_function_file.py <name>`. Add `--workspace-root` when the extraction is not the overlay. After lookup, extract with `--id`. |
 | Static file on disk (file_info.json, module_profile.json, .cpp files) | **Read tool** on the file path |
 | Computed analysis (classification, taint, call graph, etc.) | **Shell** -- run the skill script with `--json`, read output from Shell result |
 | Workspace step results from a prior pipeline run | **Read tool** on `<run_dir>/<step>/results.json` |
 | Module identity (file size, hashes, PDB, security posture) | Already in coordinator output `module_identity` dict (triage/security/full goals) |
-| Specific field from a large JSON file (agent-tools output, workspace results) | `python .claude/helpers/json_extract.py <file> <key>` (auto-unwraps workspace envelopes), or Read tool with line range, or Grep tool |
-| IPC index diagnostics (COM/RPC/WinRT server counts, module attribution, edge counts) | `python .claude/helpers/ipc_index_inspect.py --summary` or `--com`/`--rpc`/`--winrt` `--module <name>` or `--edges` or `--check-hosts` |
+| Specific field from a large JSON file (agent-tools output, workspace results) | `python .claude/helpers/json_extract.py <file> <key>` (auto-unwraps workspace envelopes), or Read tool with line range, or Grep tool. `json_extract.py` cannot walk `function_index.json` as a function-body wrapper. |
+| IPC index diagnostics (overlay / CWD only) | `python .claude/helpers/ipc_index_inspect.py --summary` (or `--com`/`--rpc`/`--winrt` / `--edges`). `--edges` uses `Path.cwd()`. Do not use this for a detached extraction. |
 
 ## Positive Alternatives
 
@@ -50,3 +69,9 @@ Before fetching any data, determine which tool to use:
 | `extract_function_data.py` for module metadata | Read `file_info.json` or `module_profile.json`, or use coordinator `module_identity` |
 | `extract_function_data.py ... 2>/dev/null \| python -c "...d.get('assembly'...)"` | Run `extract_function_data.py <db_path> --function <name> --json` standalone; read **`assembly_code`** and **`decompiled_code`** directly from Shell output (wrong name `assembly` returns `None` silently -- see field schema in script-invocation-guide) |
 | Unquoted backslash path: `json_extract.py C:\path\file` | Quoted: `json_extract.py "C:\path\file"` or forward slashes: `json_extract.py C:/path/file` |
+
+## Portable extras
+
+- Persist large `--json` output to a file and Read it; do not pipe through `python -c`.
+- PowerShell 5.1 `>` writes UTF-16LE. Prefer `python script.py --json` and read the Shell result, or redirect with UTF-8 encoding.
+- On Windows, `PYTHONPATH` entries are separated by `;`, not `:`.

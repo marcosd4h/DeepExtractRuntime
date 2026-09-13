@@ -300,27 +300,24 @@ def has_valid_decompiled_code(func) -> bool:
 
 def func_to_lift_record(func, module_name: str = "") -> dict:
     """Convert a FunctionRecord to a dict with all fields needed for lifting."""
-    return {
-        "function_id": func.function_id,
-        "function_name": func.function_name,
-        "function_signature": func.function_signature,
-        "function_signature_extended": func.function_signature_extended,
-        "mangled_name": func.mangled_name,
-        "decompiled_code": func.decompiled_code,
-        "assembly_code": func.assembly_code,
-        "string_literals": parse_json_safe(func.string_literals) or [],
-        "outbound_xrefs": parse_json_safe(func.simple_outbound_xrefs) or [],
-        "inbound_xrefs": parse_json_safe(func.simple_inbound_xrefs) or [],
-        "vtable_contexts": parse_json_safe(func.vtable_contexts) or [],
-        "global_var_accesses": parse_json_safe(func.global_var_accesses) or [],
-        "dangerous_api_calls": parse_json_safe(func.dangerous_api_calls) or [],
-        "stack_frame": parse_json_safe(func.stack_frame),
-        "loop_analysis": parse_json_safe(func.loop_analysis),
-        "has_decompiled": has_valid_decompiled_code(func),
-        "has_assembly": bool(func.assembly_code and func.assembly_code.strip()),
-        "module_name": module_name,
-        "role": _classify_role(func.mangled_name),
-    }
+    from helpers.extract_payload import function_record_to_extract_dict
+
+    row = function_record_to_extract_dict(func, strip_has_canary=False)
+    for key in (
+        "string_literals",
+        "outbound_xrefs",
+        "inbound_xrefs",
+        "vtable_contexts",
+        "global_var_accesses",
+    ):
+        if row.get(key) is None:
+            row[key] = []
+    row["dangerous_api_calls"] = parse_json_safe(func.dangerous_api_calls) or []
+    row["has_decompiled"] = has_valid_decompiled_code(func)
+    row["has_assembly"] = bool(func.assembly_code and func.assembly_code.strip())
+    row["module_name"] = module_name
+    row["role"] = _classify_role(func.mangled_name)
+    return row
 
 
 def _classify_role(mangled_name: Optional[str]) -> Optional[str]:

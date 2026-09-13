@@ -31,6 +31,9 @@ def _make_function_record(**kwargs) -> FunctionRecord:
         "vtable_contexts": None, "global_var_accesses": None, "dangerous_api_calls": None,
         "string_literals": None, "stack_frame": None, "loop_analysis": None,
         "analysis_errors": None, "created_at": None,
+        "function_address": None, "function_end_address": None,
+        "function_size": None, "function_flags": None,
+        "function_address_column_present": False,
     }
     for k, v in kwargs.items():
         if k in defaults:

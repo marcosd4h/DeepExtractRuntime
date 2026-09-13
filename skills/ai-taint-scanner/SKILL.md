@@ -59,7 +59,7 @@ Individual analysis DBs in `extracted_dbs/` provide the raw data:
 - `functions.global_var_accesses` -- Global variable reads/writes
 - `functions.loop_analysis` -- Loop structure and complexity
 - `file_info.exports` -- Exported functions
-- `file_info.imports` -- Imported APIs
+- `db.get_imports()` / `file_info.imports` -- Imported APIs (flat rows; use `function_name` not `name`)
 - `file_info.entry_point` -- PE entry points
 
 ### Finding a Module DB

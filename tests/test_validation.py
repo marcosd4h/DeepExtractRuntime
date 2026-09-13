@@ -240,6 +240,36 @@ def test_validate_function_id_consistency_in_index_not_db(sample_db, tmp_path):
     assert any("not in DB" in w for w in result.warnings)
 
 
+def test_validate_function_id_consistency_cpp_overloads(tmp_path):
+    """Shared C++ function_name overloads are consistent if any ID matches."""
+    import sqlite3
+
+    db_path = tmp_path / "overloads.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE functions (function_id INTEGER, function_name TEXT, mangled_name TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO functions VALUES (?, ?, ?)",
+        [
+            (1210, "CError::CError", "?0CError@@QEAA@XZ"),
+            (1233, "CError::CError", "?0CError@@QEAA@H@Z"),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    ext_dir = tmp_path / "extracted_code" / "mod"
+    ext_dir.mkdir(parents=True)
+    (ext_dir / "function_index.json").write_text(
+        json.dumps({"CError::CError": {"function_id": 1210, "files": ["a.cpp"]}})
+    )
+
+    result = validate_function_id_consistency(str(db_path), ext_dir)
+    assert result.ok
+    assert result.errors == []
+
+
 def test_validate_function_id_consistency_mangled_name_match(sample_db, tmp_path):
     """Matching by mangled_name when function_name differs works."""
     ext_dir = tmp_path / "extracted_code" / "test_dll"

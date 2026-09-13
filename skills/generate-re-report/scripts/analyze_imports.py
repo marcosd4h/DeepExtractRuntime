@@ -26,6 +26,7 @@ from _common import (
 )
 from helpers.cache import get_cached, cache_result
 from helpers.errors import ErrorCode, db_error_handler, emit_error, safe_parse_args
+from helpers.individual_analysis_db import import_function_name, import_source_dll
 from helpers.json_output import emit_json
 
 
@@ -42,7 +43,7 @@ def analyze_imports(db_path: str, *, no_cache: bool = False) -> dict:
         import_modules: [{module_name, function_count, is_delay_loaded, categories}]
     """
     if not no_cache:
-        cached = get_cached(db_path, "analyze_imports")
+        cached = get_cached(db_path, "analyze_imports_v3")
         if cached is not None:
             return cached
 
@@ -52,7 +53,7 @@ def analyze_imports(db_path: str, *, no_cache: bool = False) -> dict:
             if not fi:
                 emit_error("No file_info found in database", ErrorCode.NO_DATA)
 
-            imports_data = parse_json_safe(fi.imports) or []
+            import_rows = db.get_imports()
 
     categories: dict[str, list[dict]] = defaultdict(list)
     uncategorized: list[dict] = []
@@ -60,29 +61,27 @@ def analyze_imports(db_path: str, *, no_cache: bool = False) -> dict:
     module_info: list[dict] = []
     total_imports = 0
 
-    for module_entry in imports_data:
-        if not isinstance(module_entry, dict):
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for row in import_rows:
+        fname = import_function_name(row)
+        mod_name = import_source_dll(row)
+        if not fname or not mod_name:
             continue
+        grouped[mod_name].append(row)
 
-        mod_name = module_entry.get("module_name", module_entry.get("name", "unknown"))
-        functions = module_entry.get("functions", [])
-        if not isinstance(functions, list):
-            continue
-
+    for mod_name, rows in grouped.items():
         mod_categories: dict[str, int] = defaultdict(int)
         mod_func_count = 0
         mod_delay = False
 
-        for func in functions:
-            if not isinstance(func, dict):
-                continue
-            fname = func.get("function_name", func.get("name", ""))
+        for row in rows:
+            fname = import_function_name(row)
             if not fname:
                 continue
 
             total_imports += 1
             mod_func_count += 1
-            is_delay = func.get("is_delay_loaded", False)
+            is_delay = bool(row.get("is_delay_loaded"))
             if is_delay:
                 mod_delay = True
                 delay_loaded.append({"module": mod_name, "function": fname})
@@ -117,7 +116,7 @@ def analyze_imports(db_path: str, *, no_cache: bool = False) -> dict:
         "import_modules": sorted(module_info, key=lambda x: -x["function_count"]),
     }
 
-    cache_result(db_path, "analyze_imports", result)
+    cache_result(db_path, "analyze_imports_v3", result)
     return result
 
 

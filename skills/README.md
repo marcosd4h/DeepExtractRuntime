@@ -211,8 +211,9 @@ security` to drill into specific categories of interest.
 Resolves PE-level import and export relationships across all analyzed
 modules. Unlike callgraph-tracer (which uses code-level xrefs from
 disassembly), this skill queries the PE import/export tables stored in
-`file_info.imports` and `file_info.exports` -- the authoritative
-record of what the Windows loader resolves at load time. Supports
+the v3 `imports` table / `file_info.imports` JSON and `file_info.exports`
+-- the authoritative record of what the Windows loader resolves at load
+time. Prefer `db.get_imports()` when reading a per-module SQLite DB. Supports
 finding which module exports a function, which modules import it,
 building module dependency graphs from PE tables, and following
 forwarded export chains across DLLs.

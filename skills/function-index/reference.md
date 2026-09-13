@@ -218,8 +218,11 @@ resolve_module_dir("appinfo_dll")   # also works
 | `function_name` | positional (optional) | Exact function name to look up |
 | `--search` | string | Substring search (case-insensitive) |
 | `--regex` | flag | Treat `--search` as regex pattern |
-| `--module` | string | Restrict to one module |
+| `--module` | string | Restrict to one module (name alias only; does not select a workspace) |
 | `--app-only` | flag | Exclude library boilerplate |
+| `--from-file` | path | Batch of names. **Requires `--json`**; writes via `emit_json` |
+| `--skip-library` | flag | Skip library-tagged entries in `--from-file` (defaults **off**) |
+| `--workspace-root` | path | Extraction root. Required for a detached tree |
 | `--json` | flag | JSON output |
 
 ### index_functions.py
@@ -243,6 +246,7 @@ resolve_module_dir("appinfo_dll")   # also works
 | `--names` | string | Comma-separated batch of function names |
 | `--file` | string | List all functions in a specific `.cpp` file |
 | `--module` | string | Restrict to one module |
+| `--workspace-root` | path | Extraction root. Required for a detached tree |
 | `--json` | flag | JSON output |
 
 Default output is pipe-delimited: `module|file_path|library_tag`.
@@ -258,11 +262,13 @@ Available via `from helpers import ...` or `from helpers.function_index import .
 | `load_function_index(mod)` | `dict` or `None` | Load a module's function_index.json |
 | `load_function_index_for_db(db_path)` | `dict` or `None` | Load index by resolving DB path to module dir |
 | `load_all_function_indexes()` | `dict[str, dict]` | Load indexes for every module |
-| `lookup_function(name, mod?)` | `list[dict]` | Find function by exact name across modules |
-| `resolve_function_file(name, mod?)` | `Path` or `None` | Resolve function name to absolute .cpp path |
-| `resolve_module_dir(mod)` | `Path` or `None` | Module name to its extracted_code/ directory |
-| `function_index_path(mod)` | `Path` or `None` | Absolute path to a module's function_index.json |
-| `list_extracted_modules()` | `list[str]` | All module folders containing function_index.json |
+| `lookup_function(name, mod?, workspace_root=)` | `list[dict]` | Find function by exact name. `function_id` is DB-authoritative |
+| `lookup_db_function_id(db, name)` | `int` or `None` | Unique analysis-DB id, or `None` when 0 or >1 matches |
+| `apply_db_function_ids(entries, workspace_root=)` | `None` | Overwrite entry IDs from the module DB (ignores entry `db_path`) |
+| `resolve_function_file(name, mod?, workspace_root=)` | `Path` or `None` | Resolve function name to absolute .cpp path |
+| `resolve_module_dir(mod, workspace_root=)` | `Path` or `None` | Module name to its extracted_code/ directory |
+| `function_index_path(mod, workspace_root=)` | `Path` or `None` | Absolute path to a module's function_index.json |
+| `list_extracted_modules(workspace_root=)` | `list[str]` | All module folders containing function_index.json |
 | `get_files(entry)` | `list[str]` | List of .cpp files (handles both `files` and legacy `file`) |
 | `get_primary_file(entry)` | `str` or `None` | Primary (first) .cpp file, or None |
 | `filter_by_library(idx, ...)` | `dict` | Filter entries by library/app_only/lib_only |

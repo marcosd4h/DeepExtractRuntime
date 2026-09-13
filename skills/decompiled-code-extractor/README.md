@@ -8,13 +8,15 @@ The foundational data-access skill that nearly every other skill depends on. Its
 
 ```bash
 # 1. Find the DB for a module
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py appinfo.dll
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module appinfo.dll --json
+# detached: add --workspace-root <extraction>
 
 # 2. Search for a function by name
-python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/appinfo_dll_e98d25a9e8.db --search "Check" --with-signatures
+python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extracted_dbs/appinfo_dll_e98d25a9e8.db --search "Check" --with-signatures --json
 
 # 3. Extract ALL data for a function (decompiled + assembly + context)
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db AiCheckSecureApplicationDirectory
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db --function AiCheckSecureApplicationDirectory --json
+# optional: --slice START:END
 ```
 
 ## Scripts
@@ -23,7 +25,8 @@ python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py
 | -------------------------- | ---------------------------------------------------------------------------------------------------- |
 | `find_module_db.py`        | Resolve a module name/extension to its analysis DB path via the `analyzed_files.db` tracking database |
 | `list_functions.py`        | List, search, and filter functions in a module DB (by name pattern, decompiled status, signatures)    |
-| `extract_function_data.py` | Extract all function data (decompiled code, assembly, signatures, xrefs, strings, vtables, globals, stack frame, loops) in one shot |
+| `extract_function_data.py` | Extract all function data (`--function` / `--id` / `--search`, optional `--slice`) |
+| `discover_workspace_ipc.py` | Overlay-relative IPC discovery (not for detached extractions) |
 
 All scripts auto-resolve workspace root and `.claude/helpers/` imports. Run from the workspace root directory.
 
@@ -35,16 +38,16 @@ Maps module names to their analysis database paths using the `analyzed_files.db`
 
 ```bash
 # Exact or partial name lookup
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py appinfo.dll
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module appinfo.dll --json
 
 # List ALL analyzed modules
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list --json
 
 # Filter by extension
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --ext .dll
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --ext .dll --json
 
-# JSON output
-python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list --json
+# Detached extraction (--module alone is not enough)
+python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --module appinfo.dll --json --workspace-root <extraction>
 ```
 
 ### list_functions.py -- Function Discovery
@@ -70,17 +73,17 @@ python .claude/skills/decompiled-code-extractor/scripts/list_functions.py extrac
 Extracts every piece of data the DB holds for a function in labeled sections.
 
 ```bash
-# By function name
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db AiCheckSecureApplicationDirectory
+# By function name (preferred: --function)
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db --function AiCheckSecureApplicationDirectory --json
 
-# By function ID (from list_functions.py output)
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/cmd_exe_6d109a3a00.db --id 42
+# By function ID (from list_functions.py / lookup)
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/cmd_exe_6d109a3a00.db --id 42 --json
 
 # Search for functions matching a pattern
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/cmd_exe_6d109a3a00.db --search "BatLoop"
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/cmd_exe_6d109a3a00.db --search "BatLoop" --json
 
-# JSON output
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db AiCheckSecureApplicationDirectory --json
+# Line slice (1-indexed inclusive)
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py extracted_dbs/appinfo_dll_e98d25a9e8.db --function AiCheckSecureApplicationDirectory --slice 1:40 --json
 ```
 
 Output includes: function signatures, decompiled C++, assembly code, outbound/inbound xrefs, string literals, vtable contexts, global variable accesses, stack frame layout, and loop analysis.

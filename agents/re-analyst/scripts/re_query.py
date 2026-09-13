@@ -72,17 +72,21 @@ def module_overview(db_path: str, as_json: bool = False) -> None:
         # Only load functions with dangerous APIs for detailed stats
         dangerous_funcs_list = db.search_functions(has_dangerous_apis=True)
 
+        from helpers.individual_analysis_db import import_source_dll
+
+        import_rows = db.get_imports()
+        import_func_count = len(import_rows)
+        import_dlls_all = sorted({
+            import_source_dll(row) for row in import_rows if import_source_dll(row)
+        })
+        import_dll_count = len(import_dlls_all)
+
     if fi is None:
         emit_error("No file_info record found in database", ErrorCode.NO_DATA)
 
     # Parse key metadata
-    imports = parse_json_safe(fi.imports) or []
     exports = parse_json_safe(fi.exports) or []
     entry_points = parse_json_safe(fi.entry_point) or []
-
-    # Count import functions
-    import_func_count = sum(len(m.get("functions", [])) for m in imports if isinstance(m, dict))
-    import_dll_count = len(imports)
     export_count = len(exports) if isinstance(exports, list) else 0
     entry_count = len(entry_points) if isinstance(entry_points, list) else 0
 
@@ -142,10 +146,7 @@ def module_overview(db_path: str, as_json: bool = False) -> None:
             [{"class": k, "method_count": len(v)} for k, v in classes.items()],
             key=lambda x: -x["method_count"]
         )[:15],
-        "import_dlls": sorted(set(
-            m.get("module_name", m.get("raw_module_name", "?"))
-            for m in imports if isinstance(m, dict)
-        ))[:30],
+        "import_dlls": import_dlls_all[:30],
     }
 
     if as_json:

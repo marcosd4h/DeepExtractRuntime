@@ -75,6 +75,13 @@ class TestScanAssemblyStructAccesses:
         code = "mov dword ptr [rsp+20h], eax"
         assert scan_assembly_struct_accesses(code) == []
 
+    def test_v3_ea_prefix_parity(self):
+        raw = "mov dword ptr [rcx+8h], eax"
+        prefixed = "0x180001010  mov dword ptr [rcx+8h], eax"
+        assert scan_assembly_struct_accesses(raw) == scan_assembly_struct_accesses(
+            prefixed
+        )
+
 
 # ===================================================================
 # parse_signature_params

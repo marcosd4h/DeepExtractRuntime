@@ -294,10 +294,7 @@ def get_module_characteristics(db_path: str) -> ModuleCharacteristics:
                         pass
 
                 # Import/export counts
-                imports = parse_json_safe(fi.imports) or []
-                chars.import_count = sum(
-                    len(m.get("functions", [])) for m in imports if isinstance(m, dict)
-                )
+                chars.import_count = len(db.get_imports())
                 exports = parse_json_safe(fi.exports) or []
                 chars.export_count = len(exports) if isinstance(exports, list) else 0
 

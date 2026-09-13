@@ -19,7 +19,7 @@ def test_load_function_index_reuses_cached_parse_when_mtime_is_unchanged(tmp_pat
     monkeypatch.setattr(
         function_index_mod,
         "function_index_path",
-        lambda module_name: index_path,
+        lambda module_name, **kwargs: index_path,
     )
 
     with patch("builtins.open", wraps=open) as mock_open:
@@ -43,7 +43,7 @@ def test_load_function_index_invalidates_cache_when_file_mtime_changes(tmp_path,
     monkeypatch.setattr(
         function_index_mod,
         "function_index_path",
-        lambda module_name: index_path,
+        lambda module_name, **kwargs: index_path,
     )
 
     first = function_index_mod.load_function_index("mod")
@@ -74,7 +74,7 @@ def test_load_function_index_rejects_non_dict_top_level(tmp_path, monkeypatch):
     monkeypatch.setattr(
         function_index_mod,
         "function_index_path",
-        lambda module_name: index_path,
+        lambda module_name, **kwargs: index_path,
     )
 
     result = function_index_mod.load_function_index("mod")
@@ -96,7 +96,7 @@ def test_load_function_index_skips_malformed_entries(tmp_path, monkeypatch):
     monkeypatch.setattr(
         function_index_mod,
         "function_index_path",
-        lambda module_name: index_path,
+        lambda module_name, **kwargs: index_path,
     )
 
     result = function_index_mod.load_function_index("mod")
@@ -128,3 +128,21 @@ def test_list_extracted_modules_invalidates_when_function_index_is_added(
 
     second = function_index_mod.list_extracted_modules()
     assert second == ["foo_dll"]
+
+
+def test_load_function_index_for_db_reads_detached_extraction(tmp_path):
+    """Absolute DB under extracted_dbs/ loads sibling function_index.json."""
+    dbs = tmp_path / "extracted_dbs"
+    code = tmp_path / "extracted_code" / "Widget_dll"
+    dbs.mkdir()
+    code.mkdir(parents=True)
+    (code / "function_index.json").write_text(
+        json.dumps({"WidgetInit": {"function_id": 7, "files": ["w.cpp"]}}),
+        encoding="utf-8",
+    )
+    db = dbs / "widget_dll_abcdef.db"
+    db.write_bytes(b"")
+
+    result = function_index_mod.load_function_index_for_db(db)
+    assert result is not None
+    assert result["WidgetInit"]["function_id"] == 7

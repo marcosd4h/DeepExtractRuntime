@@ -24,7 +24,7 @@
 
 ### ImportExportIndex
 
-Singleton cross-module index built from `analyzed_files.db` and per-module `file_info.imports`/`file_info.exports` JSON columns. Auto-cached after first build.
+Singleton cross-module index built from `analyzed_files.db`. The JSON-first path reads `extracted_code/<module>/file_info.json`. The DB fallback uses `db.get_imports()` (v3 `imports` table or `file_info.imports` JSON) and `file_info.exports`. Auto-cached after first build (`_CACHE_VERSION` 2).
 
 | Property | Type | Description |
 |----------|------|-------------|

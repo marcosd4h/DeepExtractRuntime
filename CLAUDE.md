@@ -80,6 +80,7 @@ Read the relevant doc **on demand** -- don't front-load this context.
 | Write a new command                     | `docs/command_authoring_guide.md`             |
 | Write a new agent                       | `docs/agent_authoring_guide.md`               |
 | Use the helper library                  | `helpers/README.md`, `docs/helper_api_reference.md` |
+| Call extractor scripts (find / list / extract) | `rules/script-invocation-guide.md`           |
 | Understand caching                      | `docs/cache_conventions.md`                   |
 | Run headless/batch analysis pipelines   | `docs/pipeline_guide.md`                      |
 | Parse `file_info.json`                  | `docs/file_info_format_reference.md`          |

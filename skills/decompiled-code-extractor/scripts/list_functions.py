@@ -25,6 +25,7 @@ import sys
 
 from _common import (
     filter_decompiled,
+    get_files,
     get_function_id,
     load_function_index_for_db,
     open_individual_analysis_db,
@@ -73,15 +74,20 @@ def main() -> None:
                     idx = filter_decompiled(idx, decompiled=True)
                 if args.pattern:
                     idx = search_index(idx, args.pattern)
-                index_rows = [
-                    {
+                index_rows = []
+                for name, entry in idx.items():
+                    row = {
                         "function_id": get_function_id(entry),
                         "function_name": name,
                         "has_assembly": bool(entry.get("has_assembly", False)),
                         "has_decompiled": bool(entry.get("has_decompiled", False)),
                     }
-                    for name, entry in idx.items()
-                ]
+                    if entry.get("library") is not None:
+                        row["library"] = entry["library"]
+                    files = get_files(entry)
+                    if files:
+                        row["files"] = files
+                    index_rows.append(row)
                 index_rows.sort(key=lambda r: (r["function_name"] or "").lower())
                 if args.limit > 0:
                     index_rows = index_rows[: args.limit]

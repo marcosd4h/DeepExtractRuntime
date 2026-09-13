@@ -45,6 +45,8 @@ from helpers.function_index import (  # noqa: E402, F401
     load_function_index,
     lookup_function,
     search_index,
+    apply_db_function_ids,
+    resolve_function_batch,
     resolve_function_file,
     resolve_module_dir,
 )

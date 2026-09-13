@@ -2,7 +2,13 @@
 description: Conventions for JSON vs human-readable output in skill scripts
 globs:
   - ".claude/skills/*/scripts/*.py"
+  - "skills/*/scripts/*.py"
   - ".claude/agents/*/scripts/*.py"
+  - "agents/*/scripts/*.py"
+  - ".claude/commands/*.md"
+  - "commands/*.md"
+  - ".claude/helpers/**/*.py"
+  - "helpers/**/*.py"
 alwaysApply: true
 ---
 
@@ -30,6 +36,11 @@ alwaysApply: true
    `"pipeline_complete": false`) to convey sub-states.
 5. Progress/status messages go to stderr via `helpers.progress.status_message()`.
 6. Errors go to stderr via `helpers.errors.emit_error()` or `log_error()`.
+7. **Large output / redirect.** Persist large `--json` documents to a file
+   and Read the file. Do not pipe `--json` through `python -c`. PowerShell
+   5.1 `>` writes UTF-16LE — prefer reading the Shell result, or redirect
+   with UTF-8 encoding. Example:
+   `extract_function_data.py <db_path> --function <name> --json`.
 
 ## Script Implementation Rules (for script authors)
 
@@ -82,7 +93,7 @@ alwaysApply: true
 2. **Never write inline `python -c` commands** to query databases or perform
    operations that an existing skill script already handles. Use the provided
    scripts (e.g. `list_functions.py <db_path> --search "<pattern>"`,
-   `extract_function_data.py <db_path> <function_name>`).
+   `extract_function_data.py <db_path> --function <function_name>`).
    Inline Python with shell variable interpolation is fragile, especially on
    Windows.
 3. When a script exits non-zero, **read stderr** to diagnose the error before

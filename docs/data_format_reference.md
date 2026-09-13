@@ -229,12 +229,16 @@ Note: `check_analyzed_files.py` compares flags with `force_reanalyze` removed. `
 
 | Column Name                   | Data Type | Description                                                     |
 | :---------------------------- | :-------- | :-------------------------------------------------------------- |
-| `function_id`                 | INTEGER   | Unique primary key.                                             |
+| `function_id`                 | INTEGER   | Unique primary key. On **v1** this **is** the start EA. On **v3-fresh** it is a sequential id (`1..N`) and is **not** an address. |
+| `function_address`            | INTEGER   | v2/v3 start EA. Absent on v1. Authoritative start address on v3-fresh. |
+| `function_end_address`        | INTEGER   | v3 exclusive end EA (`function_address + function_size`).       |
+| `function_size`               | INTEGER   | v3 function size in bytes.                                      |
+| `function_flags`              | INTEGER   | v3 IDA `FUNC_*` bitmask (not a custom enum).                    |
 | `function_signature`          | TEXT      | Demangled signature (IDA long form).                            |
 | `function_signature_extended` | TEXT      | Extended signature using IDA type info when present.            |
 | `mangled_name`                | TEXT      | Original decorated name.                                        |
 | `function_name`               | TEXT      | Raw IDA function name (may be mangled or `sub_…`).              |
-| `assembly_code`               | TEXT      | Disassembly text (capped at `MAX_ASSEMBLY_LINES`).              |
+| `assembly_code`               | TEXT      | Disassembly text (capped at `MAX_ASSEMBLY_LINES`). On **v3-fresh** each line is prefixed with `0x<EA>` plus whitespace (`0x180001000  push    rsi`). Use `helpers.assembly_prefix.strip_ea_prefix`. |
 | `decompiled_code`             | TEXT      | Hex‑Rays output or placeholder text on failure.                 |
 | `inbound_xrefs`               | TEXT      | Detailed JSON of inbound references.                            |
 | `outbound_xrefs`              | TEXT      | Detailed JSON of outbound calls/jumps.                          |
@@ -250,6 +254,40 @@ Note: `check_analyzed_files.py` compares flags with `force_reanalyze` removed. `
 | `created_at`                  | TIMESTAMP | Record creation timestamp.                                      |
 
 **Note**: JSON fields in `file_info`/`functions` are stored as TEXT (serialized JSON). Most fields use `json_safety.to_json_safe()`, so values may be `"null"` or include truncation metadata.
+
+Use `FunctionRecord.start_address` to unify identity: v1 returns `function_id`; v3-fresh returns `function_address`; v3-migrated with a NULL address returns `None` (sequential id is not an EA).
+
+#### Table: `imports`
+
+**Purpose**: Relational PE import table added in schema v3. Complement to the `file_info.imports` JSON blob (still populated and row-equal on v3-fresh). Absent on v1; created-but-empty on v3-migrated. Runtime readers use `IndividualAnalysisDB.get_imports()` (table first, JSON fallback).
+
+| Column Name                     | Data Type | Description |
+| :------------------------------ | :-------- | :---------- |
+| `id`                            | INTEGER   | Autoincrement PK. |
+| `module_name`                   | TEXT      | Resolved module, usually with a PE suffix (`FLTMGR.dll`). |
+| `raw_module_name`               | TEXT      | Name as stored in the import table (`FLTMGR`, or `api-ms-win-…`). |
+| `is_api_set`                    | BOOLEAN   | Producer sets this when `resolved_module_name != raw_module_name`. That includes a mere `.dll` suffix, so it is **not** “this is an API-set contract”. Detect real API-sets from `raw_module_name` (`api-ms-` / `ext-ms-`). |
+| `is_delay_loaded`               | BOOLEAN   | Delay-load import. `0` when not delay-loaded. |
+| `function_name`                 | TEXT      | Imported symbol. |
+| `mangled_name`                  | TEXT      | Decorated name when present. |
+| `ordinal`                       | INTEGER   | Import ordinal. Named imports commonly store `0` (not NULL). Nonzero values occur on OLEAUT32/WS2_32 named+ordinal imports. |
+| `iat_ea`                        | INTEGER   | IAT thunk address. Equals the JSON `address` hex string. |
+| `function_signature_extended`   | TEXT      | IDA type-info signature when present. |
+
+JSON complement (still written): module objects have `functions`, `is_api_set`, `module_name`, `raw_module_name`, `resolved_module`. Function objects have `address` (hex string), `function_name`, `function_signature_extended`, `is_delay_loaded`, `mangled_name`, `ordinal`, `raw_name`, `raw_name_mangled`. `is_api_set` is module-level in JSON and is copied onto each flattened row.
+
+#### Table: `globals`
+
+**Purpose**: Relational global-variable registry added in schema v3. Includes application globals **and** IAT thunks in `.idata` (same names/EAs as `imports.iat_ea`). Unnamed items may be stored as `0x{ea}`. Do not treat every row as an application global. Absent on v1.
+
+| Column Name    | Data Type | Description |
+| :------------- | :-------- | :---------- |
+| `ea`           | INTEGER   | Primary key. Global start address. Exposed as `address` by `get_globals()`. |
+| `name`         | TEXT      | Symbol or `0x{ea}` placeholder. |
+| `size`         | INTEGER   | Size in bytes. Rows with `size <= 0` are skipped by `get_globals()`. |
+| `section`      | TEXT      | PE section (`.data`, `.idata`, …). |
+| `writable`     | BOOLEAN   | Section/symbol writable flag. |
+| `access_types` | TEXT      | Access classification string when present. |
 
 #### Table: `function_xrefs`
 
@@ -344,7 +382,7 @@ WHERE x.target_name LIKE '%g_pSvchostSharedGlobals%'
 
 | Column Name         | Data Type | Description                                     |
 | :------------------ | :-------- | :---------------------------------------------- |
-| `version`           | INTEGER   | **PRIMARY KEY**. Schema version number.         |
+| `version`           | INTEGER   | **PRIMARY KEY**. Schema version number. Current producer is **3**. Runtime accepts `{1, 2, 3}` and warns only for versions newer than 3. |
 | `description`       | TEXT      | Description of the schema version.              |
 | `applied_timestamp` | TIMESTAMP | When this schema version was applied.           |
 | `migration_notes`   | TEXT      | Details regarding migration from prior version. |

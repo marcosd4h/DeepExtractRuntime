@@ -200,7 +200,7 @@ class TestAnalyzeImportsCache:
     def test_first_call_populates_cache(self, rpt_db):
         result = self.mod.analyze_imports(str(rpt_db))
         assert result["total_imports"] == 2
-        cached = get_cached(str(rpt_db), "analyze_imports")
+        cached = get_cached(str(rpt_db), "analyze_imports_v3")
         assert cached is not None
         assert cached["total_imports"] == 2
 
@@ -211,7 +211,7 @@ class TestAnalyzeImportsCache:
 
     def test_no_cache_bypasses(self, rpt_db):
         self.mod.analyze_imports(str(rpt_db))
-        cache_result(str(rpt_db), "analyze_imports", {"total_imports": -999})
+        cache_result(str(rpt_db), "analyze_imports_v3", {"total_imports": -999})
         result = self.mod.analyze_imports(str(rpt_db), no_cache=True)
         assert result["total_imports"] == 2
 

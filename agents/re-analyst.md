@@ -381,7 +381,7 @@ python .claude/skills/decompiled-code-extractor/scripts/list_functions.py <db_pa
 **Full Function Data** (decompiled-code-extractor):
 
 ```bash
-python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> <function_name>
+python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --function <function_name> --json
 python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --id <id>
 ```
 

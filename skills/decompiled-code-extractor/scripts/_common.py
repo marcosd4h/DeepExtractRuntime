@@ -21,6 +21,7 @@ resolve_db_path, resolve_tracking_db = make_db_resolvers(WORKSPACE_ROOT)
 from helpers import (  # noqa: E402
     emit_error,
     filter_decompiled,
+    get_files,
     get_function_id,
     load_function_index_for_db,
     open_analyzed_files_db,
@@ -33,6 +34,7 @@ __all__ = [
     "WORKSPACE_ROOT",
     "emit_error",
     "filter_decompiled",
+    "get_files",
     "get_function_id",
     "load_function_index_for_db",
     "open_analyzed_files_db",

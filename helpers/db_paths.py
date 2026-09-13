@@ -130,6 +130,23 @@ def workspace_root_from_tracking_db(tracking_db_path: str | Path) -> Path:
     return tracking_dir
 
 
+def workspace_root_from_analysis_db(db_path: str | Path) -> Optional[Path]:
+    """Infer the workspace root from a per-module analysis DB path.
+
+    Analysis DBs live at ``<workspace>/extracted_dbs/<module>_<hash>.db``.
+    Returns ``None`` when *db_path* is not inside an ``extracted_dbs``
+    directory so callers can fall back to ``_auto_workspace_root()``.
+    """
+    path = Path(db_path)
+    try:
+        path = path.resolve()
+    except OSError:
+        path = path.absolute()
+    if path.parent.name.lower() == "extracted_dbs":
+        return path.parent.parent
+    return None
+
+
 def resolve_module_db(
     module_name_or_path: str,
     workspace_root: Path,

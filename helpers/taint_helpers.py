@@ -451,24 +451,22 @@ def classify_module_trust(db_path: str) -> str:
                 _TRUST_CACHE[db_path] = trust
                 return trust
 
+            from .individual_analysis_db import import_function_name
+
             exports_raw = parse_json_safe(fi.exports) or []
-            imports_raw = parse_json_safe(fi.imports) or []
 
             export_names = set()
             for exp in exports_raw:
                 if isinstance(exp, dict):
-                    export_names.add((exp.get("name") or "").lower())
+                    export_names.add(import_function_name(exp).lower())
                 elif isinstance(exp, str):
                     export_names.add(exp.lower())
 
             import_names = set()
-            for imp in imports_raw:
-                if isinstance(imp, dict):
-                    for fn in imp.get("functions", []):
-                        name = fn.get("name", "") if isinstance(fn, dict) else str(fn)
-                        import_names.add(name.lower())
-                elif isinstance(imp, str):
-                    import_names.add(imp.lower())
+            for row in db.get_imports():
+                name = import_function_name(row)
+                if name:
+                    import_names.add(name.lower())
 
             if {"dllgetclassobject", "dllregisterserver"} & export_names:
                 trust = _refine_com_trust(fi.file_name or "", "com_server")

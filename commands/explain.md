@@ -78,7 +78,7 @@ If validation fails, report the errors and stop. On success, use `result.resolve
    **Fallback** (if re-analyst agent scripts are unavailable): Use skill scripts to gather equivalent context:
    - **decompiled-code-extractor** skill (`extract_function_data.py`) for complete function data (decompiled code, assembly, strings, xrefs, stack frame, loops):
      ```bash
-     python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> <function_name> --json
+     python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --function <function_name> --json
      python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --id <function_id> --json
      ```
    - **classify-functions** skill (`classify_function.py`) for function category and purpose classification:

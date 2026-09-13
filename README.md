@@ -8,7 +8,9 @@ AI coding agents (Cursor, Claude Code, Codex) parse source code repositories eff
 
 DeepExtractIDA addresses the extraction side by running a deterministic pipeline through IDA Pro 9.x and the Hex-Rays decompiler, producing structured SQLite databases with full function records, cross-reference tables, PE metadata, and JSON indexes. The Agent Analysis Runtime addresses the consumption side: it provides deterministic Python scripts that query those databases directly, replacing semantic search with structured tool invocation. The agent invokes a skill script through its shell tool, the script queries the database, and the agent reasons on the structured result. Large payloads (function bodies, callgraph data, scan results) remain on disk in workspace directories; the agent operates on compact summaries and loads full data on demand.
 
-The runtime deploys as an `.claude/` directory alongside the extraction data and operates across Claude Code, Cursor, Codex, and any AI coding environment that supports `CLAUDE.md` or equivalent agent configuration.
+The runtime deploys as a `.claude/` directory alongside the extraction data and operates across Claude Code, Cursor, Codex, and any AI coding environment that supports `CLAUDE.md` or equivalent agent configuration.
+
+DeepExtractIDA does not write the runtime bootstrap by default. Headless extraction must pass **`-EnableAI`** so the output directory contains `CLAUDE.md`. Without that flag the extraction data is still produced, but the runtime cannot be installed through the agent bootstrap flow.
 
 > **New here?** Start with the [Onboarding Guide](docs/ONBOARDING.md).
 
@@ -69,11 +71,22 @@ Execution proceeds through three stages:
 
 ## Installation
 
-The headless batch extractor in DeepExtractIDA writes two bootstrap files (`CLAUDE.md` and `CLAUDE.md`) into the extraction output directory. These files contain the full installation procedure and are recognized automatically by AI coding agents.
+DeepExtractRuntime installs into a [DeepExtractIDA](https://github.com/marcosd4h/DeepExtractIDA) extraction output directory. The headless batch extractor writes the runtime bootstrap file (`CLAUDE.md`) **only when `-EnableAI` is passed**. That flag is disabled by default. Without it, the output still contains databases and decompiled code, but no bootstrap instructions, and the agent cannot install the runtime automatically.
+
+**Prerequisite -- extract with `-EnableAI`:**
+
+```powershell
+.\headless_batch_extractor.ps1 `
+    -ExtractDirRecursive "C:\Windows\System32" `
+    -StorageDir "C:\funvr\system32_internals" `
+    -EnableAI
+```
+
+`-EnableAI` writes `CLAUDE.md` into `StorageDir`. That file contains the full installation procedure and is recognized automatically by AI coding agents. See the [DeepExtractIDA README](https://github.com/marcosd4h/DeepExtractIDA) for the complete extractor flag set.
 
 **Install:**
 
-1. Open the extraction output directory (the `StorageDir` passed to `headless_batch_extractor.ps1`) as a project in Cursor, Claude Code, or Codex.
+1. Open the extraction output directory (the `StorageDir` passed to `headless_batch_extractor.ps1`) as a project in Cursor, Claude Code, or Codex. Confirm `CLAUDE.md` is present -- if it is missing, re-run the extractor with `-EnableAI`.
 2. Type `install DeepExtractRuntime` in the agent chat.
 
 The agent reads the bootstrap instructions and executes the setup automatically: cloning the [DeepExtractRuntime](https://github.com/marcosd4h/DeepExtractRuntime) repository into `.claude/`, creating the `.claude` symlink for Claude Code, copying `hooks.json` and rule files into `.cursor/` for Cursor, and verifying the installation.
@@ -84,14 +97,13 @@ Type `update DeepExtractRuntime` in the agent chat. The agent pulls the latest c
 
 **Bootstrap Templates:**
 
-Example bootstrap files are available in the [`bootstrap/`](bootstrap/) directory. `bootstrap/CLAUDE.md` targets Cursor and Codex; `bootstrap/CLAUDE.md` targets Claude Code. These are the templates that the headless batch extractor writes into each extraction output directory.
+The bootstrap template lives in [`bootstrap/CLAUDE.md`](bootstrap/CLAUDE.md). This is the file the headless batch extractor writes into each extraction output directory when `-EnableAI` is set.
 
 **Installed Workspace Layout:**
 
 ```text
 <extraction_output_root>/
-  CLAUDE.md                  Bootstrap instructions (written by extractor)
-  CLAUDE.md                  Claude Code bootstrap pointer
+  CLAUDE.md                  Bootstrap instructions (written by extractor when -EnableAI)
   extraction_report.json     Batch extraction provenance and status
   logs/                      Extractor and symbol resolution logs
   idb_cache/                 Optional cached IDA databases
@@ -194,7 +206,7 @@ The following table summarizes the analysis operations the runtime provides on t
 
 ## Extraction Data
 
-The runtime operates on extraction outputs produced by [DeepExtractIDA](https://github.com/marcosd4h/DeepExtractIDA). Each analyzed binary produces:
+The runtime operates on extraction outputs produced by [DeepExtractIDA](https://github.com/marcosd4h/DeepExtractIDA). Headless extraction must include **`-EnableAI`** so the output directory receives `CLAUDE.md` and can host this runtime. Each analyzed binary produces:
 
 - **SQLite analysis database** (`extracted_dbs/<module>_<hash>.db`) containing three tables: `file_info` (binary-level metadata, PE headers, security features), `functions` (per-function decompiled code, assembly, cross-references, strings, dangerous APIs, loop analysis, stack frames), and `function_xrefs` (deduplicated caller-callee edges for SQL-based callgraph queries).
 
@@ -513,6 +525,7 @@ The installed workspace consists of two layers: extractor-managed root artifacts
 
 **Extractor-managed data:**
 
+- `CLAUDE.md` bootstrap instructions (written only when the extractor is invoked with `-EnableAI`)
 - `extracted_code/<module>/` with grouped `.cpp` files, `file_info.json`, `function_index.json`, and `module_profile.json`
 - `extracted_dbs/<module>_<hash>.db` with per-module SQLite analysis databases
 - `extracted_dbs/analyzed_files.db` as the tracking database (module index, status, hashes)

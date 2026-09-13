@@ -212,7 +212,7 @@ All JSON fields have `parsed_*` property accessors that return Python objects.
 | `exports` | str (JSON) | Exported symbols |
 | `entry_point` | str (JSON) | Entry points |
 
-Use `parsed_imports`, `parsed_exports`, `parsed_entry_point` for Python objects.
+Use `db.get_imports()` for the flat PE import table (v3 `imports` table or JSON fallback). `parsed_exports` and `parsed_entry_point` remain JSON properties on `FileInfoRecord`. `parsed_imports` is the raw nested JSON complement, not the reader callers should walk.
 
 ---
 

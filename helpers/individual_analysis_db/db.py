@@ -4,6 +4,7 @@ from __future__ import annotations
 
 
 from pathlib import Path
+import json
 import re
 import sqlite3
 import threading
@@ -23,7 +24,132 @@ _SQL_VAR_BATCH = 500
 FILE_INFO_TABLE = "file_info"
 FUNCTIONS_TABLE = "functions"
 SCHEMA_VERSION_TABLE = "schema_version"
-EXPECTED_SCHEMA_VERSION = 1
+# v3 relational complement tables (additive to the JSON blob columns in
+# file_info). Present on v3-fresh DBs; absent on v1 and empty on
+# v3-migrated DBs (created-but-empty).
+IMPORTS_TABLE = "imports"
+GLOBALS_TABLE = "globals"
+# Set-driven schema-version gate. The producer bumped the analysis DB
+# schema from v1 to v3; v2 is the intermediate migration. The gate
+# accepts any version in the set and only warns for versions strictly
+# greater than the latest known one. LATEST_KNOWN_SCHEMA_VERSION is
+# DERIVED from the set (max) so a future bump cannot forget a separate
+# LATEST constant.
+ACCEPTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3})
+LATEST_KNOWN_SCHEMA_VERSION: int = max(ACCEPTED_SCHEMA_VERSIONS)
+
+# Full get_imports() row. Table path and JSON fallback MUST emit this
+# same key set so callers never see a 2-key subset on v1/v3-migrated.
+IMPORT_ROW_KEYS: frozenset[str] = frozenset({
+    "name",
+    "source_dll",
+    "function_name",
+    "module_name",
+    "raw_module_name",
+    "is_api_set",
+    "is_delay_loaded",
+    "mangled_name",
+    "ordinal",
+    "iat_ea",
+    "function_signature_extended",
+    "raw_name",
+    "raw_name_mangled",
+})
+
+GLOBALS_ROW_KEYS: frozenset[str] = frozenset({
+    "name",
+    "address",
+    "size",
+    "section",
+    "writable",
+    "access_types",
+})
+
+
+def import_function_name(row: dict[str, Any]) -> str:
+    """Return the imported/exported function name from a dict row.
+
+    Precedence: ``function_name`` > ``raw_name`` > ``name``.
+    """
+    for key in ("function_name", "raw_name", "name"):
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def import_source_dll(row: dict[str, Any]) -> str:
+    """Return the source DLL name from a flat import row.
+
+    Precedence: ``module_name`` > ``source_dll`` > ``raw_module_name``.
+    """
+    for key in ("module_name", "source_dll", "raw_module_name"):
+        value = row.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return ""
+
+
+def _parse_ea(value: Any) -> Optional[int]:
+    """Parse a table int or JSON hex ``address`` string into an EA int."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return int(text, 16) if text[:2].lower() == "0x" else int(text, 10)
+        except ValueError:
+            return None
+    return None
+
+
+def _as_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return bool(value)
+
+
+def _as_ordinal(value: Any) -> int:
+    """Keep producer ``0`` as ``0``. Missing/NULL becomes 0, never None."""
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        try:
+            return int(text, 10)
+        except ValueError:
+            return 0
+    return 0
+
+
+def _empty_import_row(**overrides: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "name": None,
+        "source_dll": None,
+        "function_name": None,
+        "module_name": None,
+        "raw_module_name": None,
+        "is_api_set": False,
+        "is_delay_loaded": False,
+        "mangled_name": None,
+        "ordinal": 0,
+        "iat_ea": None,
+        "function_signature_extended": None,
+        "raw_name": None,
+        "raw_name_mangled": None,
+    }
+    row.update(overrides)
+    return row
 
 RECOMMENDED_FUNCTION_INDEXES: tuple[tuple[str, str], ...] = (
     (
@@ -102,6 +228,7 @@ class IndividualAnalysisDB:
         self._open_lock = threading.Lock()
         self._query_lock = threading.Lock()
         self._file_info_columns: set[str] | None = None
+        self._function_columns: set[str] | None = None
 
     def __enter__(self) -> "IndividualAnalysisDB":
         self._ensure_open()
@@ -154,6 +281,23 @@ class IndividualAnalysisDB:
             self._file_info_columns = cols
             return cols
 
+    _function_columns_lock = threading.Lock()
+
+    def _get_function_columns(self) -> set[str]:
+        """Return cached column names for the functions table."""
+        if self._function_columns is not None:
+            return self._function_columns
+        with self._function_columns_lock:
+            if self._function_columns is not None:
+                return self._function_columns
+            self._ensure_open()
+            assert self._conn is not None
+            with self._query_lock:
+                cursor = self._conn.execute(f"PRAGMA table_info({FUNCTIONS_TABLE})")
+                cols = {row[1] for row in cursor.fetchall()}
+            self._function_columns = cols
+            return cols
+
     def get_file_info_field(self, field_name: str) -> Any:
         allowed = self._get_file_info_columns()
         if field_name not in allowed:
@@ -163,6 +307,234 @@ class IndividualAnalysisDB:
         if not rows:
             return None
         return rows[0][0]
+
+    def _has_table(self, table_name: str) -> bool:
+        """Return True if *table_name* exists in this DB."""
+        self._ensure_open()
+        assert self._conn is not None
+        with self._query_lock:
+            cursor = self._conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                (table_name,),
+            )
+            return cursor.fetchone() is not None
+
+    def _import_row_from_table(self, row: sqlite3.Row) -> Optional[dict[str, Any]]:
+        cols = set(row.keys())
+
+        def col(name: str, default: Any = None) -> Any:
+            return row[name] if name in cols else default
+
+        function_name = col("function_name")
+        module_name = col("module_name")
+        raw_module_name = col("raw_module_name")
+        mangled_name = col("mangled_name")
+        signature = col("function_signature_extended")
+        ordinal = _as_ordinal(col("ordinal", 0))
+        fn = function_name if isinstance(function_name, str) and function_name else ""
+        if not fn and ordinal:
+            fn = f"ord_{ordinal}"
+        if not fn:
+            return None
+        mod = module_name if isinstance(module_name, str) and module_name else ""
+        if not mod and isinstance(raw_module_name, str):
+            mod = raw_module_name
+        if not mod:
+            return None
+        raw_mod = raw_module_name if isinstance(raw_module_name, str) and raw_module_name else None
+        mangled = mangled_name if isinstance(mangled_name, str) and mangled_name else None
+        return _empty_import_row(
+            name=fn,
+            source_dll=mod,
+            function_name=fn,
+            module_name=mod,
+            raw_module_name=raw_mod,
+            is_api_set=_as_bool(col("is_api_set")),
+            is_delay_loaded=_as_bool(col("is_delay_loaded")),
+            mangled_name=mangled,
+            ordinal=ordinal,
+            iat_ea=_parse_ea(col("iat_ea")),
+            function_signature_extended=(
+                signature if isinstance(signature, str) and signature else None
+            ),
+            raw_name=fn,
+            raw_name_mangled=mangled,
+        )
+
+    def _import_rows_from_json(self, imports_data: Any) -> list[dict[str, Any]]:
+        if not isinstance(imports_data, list):
+            return []
+        result: list[dict[str, Any]] = []
+        for imp in imports_data:
+            if not isinstance(imp, dict):
+                continue
+            source_dll = (
+                imp.get("module_name")
+                or imp.get("resolved_module")
+                or imp.get("raw_module_name")
+            )
+            if not isinstance(source_dll, str) or not source_dll:
+                continue
+            raw_module = imp.get("raw_module_name")
+            raw_module_name = raw_module if isinstance(raw_module, str) and raw_module else None
+            # JSON is_api_set is module-level; copy onto every function row.
+            module_is_api_set = _as_bool(imp.get("is_api_set"))
+            funcs = (
+                imp.get("functions")
+                or imp.get("function_names")
+                or imp.get("names")
+            )
+            if isinstance(funcs, list):
+                for entry in funcs:
+                    mapped = self._flatten_json_import_entry(
+                        entry, source_dll, raw_module_name, module_is_api_set,
+                    )
+                    if mapped is not None:
+                        result.append(mapped)
+            # Rare top-level single-name import: imp["name"].
+            top = self._flatten_json_import_entry(
+                imp, source_dll, raw_module_name, module_is_api_set,
+                require_function_keys=True,
+            )
+            if top is not None:
+                result.append(top)
+        return result
+
+    def _flatten_json_import_entry(
+        self,
+        entry: Any,
+        source_dll: str,
+        raw_module_name: Optional[str],
+        module_is_api_set: bool,
+        *,
+        require_function_keys: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        if isinstance(entry, str) and entry and not require_function_keys:
+            return _empty_import_row(
+                name=entry,
+                source_dll=source_dll,
+                function_name=entry,
+                module_name=source_dll,
+                raw_module_name=raw_module_name,
+                is_api_set=module_is_api_set,
+                raw_name=entry,
+            )
+        if not isinstance(entry, dict):
+            return None
+        if require_function_keys and "functions" in entry:
+            return None
+        fn = (
+            entry.get("function_name")
+            or entry.get("raw_name")
+            or entry.get("name")
+        )
+        if not isinstance(fn, str) or not fn:
+            return None
+        mangled = entry.get("mangled_name") or entry.get("raw_name_mangled")
+        mangled_name = mangled if isinstance(mangled, str) and mangled else None
+        raw_name = entry.get("raw_name")
+        raw_name_mangled = entry.get("raw_name_mangled")
+        signature = entry.get("function_signature_extended")
+        return _empty_import_row(
+            name=fn,
+            source_dll=source_dll,
+            function_name=fn,
+            module_name=source_dll,
+            raw_module_name=raw_module_name,
+            is_api_set=module_is_api_set,
+            is_delay_loaded=_as_bool(entry.get("is_delay_loaded")),
+            mangled_name=mangled_name,
+            ordinal=_as_ordinal(entry.get("ordinal")),
+            iat_ea=_parse_ea(entry.get("iat_ea") if "iat_ea" in entry else entry.get("address")),
+            function_signature_extended=(
+                signature if isinstance(signature, str) and signature else None
+            ),
+            raw_name=raw_name if isinstance(raw_name, str) and raw_name else fn,
+            raw_name_mangled=(
+                raw_name_mangled
+                if isinstance(raw_name_mangled, str) and raw_name_mangled
+                else mangled_name
+            ),
+        )
+
+    def get_imports(self) -> list[dict[str, Any]]:
+        """Return the PE import table as a flat list of full-key dicts.
+
+        Dual-source reader (DB-authoritative):
+
+        - **v3-fresh**: read the structured ``imports`` table.
+        - **v1 / v3-migrated (empty table)**: fall back to the
+          ``file_info.imports`` JSON column.
+
+        Both paths emit :data:`IMPORT_ROW_KEYS`. Never raises on a v1 DB.
+        Never pass the result into a walker that expects nested
+        ``module["functions"]``.
+        """
+        if self._has_table(IMPORTS_TABLE):
+            rows = self._fetch_rows(f"SELECT * FROM {IMPORTS_TABLE}", ())
+            result = []
+            for row in rows:
+                mapped = self._import_row_from_table(row)
+                if mapped is not None:
+                    result.append(mapped)
+            if result:
+                return result
+
+        try:
+            raw = self.get_file_info_field("imports")
+        except ValueError:
+            return []
+        if not isinstance(raw, str) or not raw:
+            return []
+        try:
+            imports_data = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        return self._import_rows_from_json(imports_data)
+
+    def get_globals(self) -> list[dict[str, Any]]:
+        """Return the module global-variable registry.
+
+        Output keys are pinned to :data:`GLOBALS_ROW_KEYS`. ``address``
+        is the table ``ea`` as an int. Rows with a NULL address, size
+        ``<= 0``, or a NULL/empty name are skipped. Hex placeholder
+        names such as ``0x1803B8000`` are kept. ``.idata`` IAT thunks
+        are not filtered. Returns ``[]`` when the table is absent.
+        Never raises on a v1 DB.
+        """
+        if not self._has_table(GLOBALS_TABLE):
+            return []
+        rows = self._fetch_rows(
+            f"SELECT ea, name, size, section, writable, access_types "
+            f"FROM {GLOBALS_TABLE}",
+            (),
+        )
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            ea = row["ea"]
+            size = row["size"]
+            name = row["name"]
+            if ea is None or not isinstance(ea, int):
+                continue
+            if size is None or not isinstance(size, int) or size <= 0:
+                continue
+            if not isinstance(name, str) or not name:
+                continue
+            result.append(
+                {
+                    "name": name,
+                    "address": ea,
+                    "size": size,
+                    "section": row["section"] if isinstance(row["section"], str) else "",
+                    "writable": _as_bool(row["writable"]),
+                    "access_types": (
+                        row["access_types"]
+                        if isinstance(row["access_types"], str)
+                        else ""
+                    ),
+                }
+            )
+        return result
 
     def get_function_by_id(self, function_id: int) -> Optional[FunctionRecord]:
         query = f"SELECT * FROM {FUNCTIONS_TABLE} WHERE function_id = ?"
@@ -843,12 +1215,23 @@ class IndividualAnalysisDB:
                 _VALIDATED_PATHS.add(db_path_str)
             return
 
-        if row and row[0] is not None and int(row[0]) > EXPECTED_SCHEMA_VERSION:
-            warnings.warn(
-                f"DB schema version {row[0]} > expected {EXPECTED_SCHEMA_VERSION}. "
-                "Some queries may not work correctly.",
-                stacklevel=3,
-            )
+        if row and row[0] is not None:
+            version = int(row[0])
+            if version not in ACCEPTED_SCHEMA_VERSIONS:
+                if version > LATEST_KNOWN_SCHEMA_VERSION:
+                    warnings.warn(
+                        f"DB schema version {version} > latest known "
+                        f"{LATEST_KNOWN_SCHEMA_VERSION}. "
+                        "Some queries may not work correctly.",
+                        stacklevel=3,
+                    )
+                else:
+                    warnings.warn(
+                        f"DB schema version {version} is below the minimum "
+                        f"accepted {min(ACCEPTED_SCHEMA_VERSIONS)}. "
+                        "Some queries may not work correctly.",
+                        stacklevel=3,
+                    )
         with _VALIDATED_PATHS_LOCK:
             _VALIDATED_PATHS.add(db_path_str)
 
@@ -915,8 +1298,15 @@ class IndividualAnalysisDB:
             analysis_timestamp=row["analysis_timestamp"],
         )
 
-    @staticmethod
-    def _row_to_function(row: sqlite3.Row) -> FunctionRecord:
+    def _row_to_function(self, row: sqlite3.Row) -> FunctionRecord:
+        """Map a sqlite3.Row to a FunctionRecord.
+
+        On v3 DBs the functions table has four additional columns
+        that are absent on v1. This method introspects the cached
+        column set and passes the v3 values when present.
+        """
+        cols = self._get_function_columns()
+        address_present = "function_address" in cols
         return FunctionRecord(
             function_id=row["function_id"],
             function_signature=row["function_signature"],
@@ -937,6 +1327,13 @@ class IndividualAnalysisDB:
             loop_analysis=row["loop_analysis"],
             analysis_errors=row["analysis_errors"],
             created_at=row["created_at"],
+            function_address=row["function_address"] if address_present else None,
+            function_end_address=(
+                row["function_end_address"] if "function_end_address" in cols else None
+            ),
+            function_size=row["function_size"] if "function_size" in cols else None,
+            function_flags=row["function_flags"] if "function_flags" in cols else None,
+            function_address_column_present=address_present,
         )
 
     @staticmethod

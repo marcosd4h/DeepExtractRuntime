@@ -43,6 +43,8 @@ Classes:
 Common queries:
 - `get_file_info() -> FileInfoRecord | None`
 - `get_file_info_field(field_name: str) -> Any`
+- `get_imports() -> list[dict]` -- flat PE import rows (v3 `imports` table, JSON fallback). Same 13 keys on both paths. Do not pass into a nested `module["functions"]` walker.
+- `get_globals() -> list[dict]` -- `{name, address, size, section, writable, access_types}`. Empty on v1. Includes `.idata` IAT thunks.
 - `get_function_by_id(function_id: int) -> FunctionRecord | None`
 - `get_function_by_name(name: str, case_insensitive: bool = True) -> list[FunctionRecord]`
 - `get_function_by_mangled_name(name: str, case_insensitive: bool = True) -> list[FunctionRecord]`
@@ -73,3 +75,6 @@ Notes
 
 - Connections are opened read-only with `PRAGMA query_only = ON`.
 - This module does not modify the database; it is safe for concurrent readers.
+- Schema versions `{1, 2, 3}` are accepted. Only versions newer than 3 warn.
+- On v3-fresh DBs `function_id` is sequential and `FunctionRecord.start_address` is `function_address`. On v1, `start_address` is `function_id`. On v3-migrated rows with a NULL address, `start_address` is `None`.
+- `import_function_name(row)` / `import_source_dll(row)` are the shared name/DLL readers for flat import rows.

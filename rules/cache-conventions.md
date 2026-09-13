@@ -7,9 +7,10 @@ alwaysApply: true
 
 ## Cache Infrastructure
 
-Skill scripts use the filesystem cache in `.claude/cache/` via `helpers.cache`:
+Skill scripts use the filesystem cache in `.claude/cache/` (installed overlay)
+or repo-root `cache/` via `helpers.cache`:
 
-- **Storage**: `.claude/cache/{module}/{operation}.json`
+- **Storage**: `.claude/cache/{module}/{operation}.json` or `cache/{module}/{operation}.json`
 - **Freshness**: DB file mtime matching + configurable TTL (default 24h from `cache.max_age_hours`)
 - **Atomicity**: Write-to-temp then `os.replace()`
 - **API**: `get_cached()`, `cache_result()`, `clear_cache()`

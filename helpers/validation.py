@@ -98,7 +98,14 @@ _TRACKING_REQUIRED_COLUMNS = frozenset({
     "status",
 })
 
-EXPECTED_SCHEMA_VERSION = 1
+# Set-driven schema-version gate. The producer (DeepExtractIDA) bumped
+# the analysis DB schema from v1 to v3; v2 is the intermediate
+# non-destructive migration. The validator accepts any version in the
+# set and only warns for versions strictly greater than the latest
+# known one. LATEST_KNOWN_SCHEMA_VERSION is DERIVED from the set (max)
+# so a future bump cannot forget a separate LATEST constant.
+ACCEPTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3})
+LATEST_KNOWN_SCHEMA_VERSION: int = max(ACCEPTED_SCHEMA_VERSIONS)
 
 
 # ------------------------------------------------------------------
@@ -155,7 +162,13 @@ def _get_tables(conn: sqlite3.Connection) -> set[str]:
     return {row[0] for row in rows}
 
 
-_ALLOWED_TABLES = frozenset({"functions", "file_info", "analyzed_files", "schema_version"})
+# Allowlist for _get_columns so it does not raise ValueError when
+# inspecting tables the runtime consumes. imports/globals are the v3
+# relational complement (optional on v1).
+_ALLOWED_TABLES = frozenset({
+    "functions", "file_info", "analyzed_files", "schema_version",
+    "imports", "globals",
+})
 
 
 def _get_columns(conn: sqlite3.Connection, table: str) -> set[str]:
@@ -243,12 +256,20 @@ def validate_analysis_db(db_path: str, *, deep: bool = False) -> ValidationResul
                 ).fetchone()
                 if row and row[0] is not None:
                     version = int(row[0])
-                    if version > EXPECTED_SCHEMA_VERSION:
-                        result.add_warning(
-                            f"Schema version {version} > expected "
-                            f"{EXPECTED_SCHEMA_VERSION} -- some queries "
-                            "may behave unexpectedly"
-                        )
+                    if version not in ACCEPTED_SCHEMA_VERSIONS:
+                        if version > LATEST_KNOWN_SCHEMA_VERSION:
+                            result.add_warning(
+                                f"Schema version {version} > latest known "
+                                f"{LATEST_KNOWN_SCHEMA_VERSION} -- some "
+                                "queries may behave unexpectedly"
+                            )
+                        else:
+                            result.add_warning(
+                                f"Schema version {version} is below the "
+                                f"minimum accepted "
+                                f"{min(ACCEPTED_SCHEMA_VERSIONS)} -- some "
+                                "queries may behave unexpectedly"
+                            )
             except sqlite3.Error:
                 result.add_warning("Could not read schema_version table")
         else:
@@ -404,6 +425,9 @@ def validate_function_id_consistency(
     ``functions.function_id`` in the analysis DB. Matches entries by
     function name (or mangled name when function_name differs).
 
+    C++ overloads share ``function_name``. An index entry is consistent
+    when its ``function_id`` is one of the DB IDs for that name.
+
     Checks:
     - For each function in function_index.json: if present in DB, IDs must match
     - Reports mismatched IDs as errors
@@ -448,16 +472,18 @@ def validate_function_id_consistency(
             "SELECT function_id, function_name, mangled_name FROM functions"
         ).fetchall()
 
-        db_by_name: dict[str, int] = {}
-        db_by_mangled: dict[str, int] = {}
+        # C++ overloads share function_name.  Collect every ID per name
+        # so the index entry is consistent if *any* overload matches.
+        db_ids_by_name: dict[str, set[int]] = {}
+        db_ids_by_mangled: dict[str, set[int]] = {}
         for row in rows:
             fid = row["function_id"]
             name = row["function_name"]
             mangled = row["mangled_name"]
             if name:
-                db_by_name[name] = fid
+                db_ids_by_name.setdefault(name, set()).add(fid)
             if mangled:
-                db_by_mangled[mangled] = fid
+                db_ids_by_mangled.setdefault(mangled, set()).add(fid)
 
         mismatches: list[str] = []
         in_index_not_db: list[str] = []
@@ -467,12 +493,21 @@ def validate_function_id_consistency(
             json_id = entry.get("function_id")
             if json_id is None:
                 continue
-            db_id = db_by_name.get(key) or db_by_mangled.get(key)
-            if db_id is None:
+            candidates: set[int] = set()
+            candidates |= db_ids_by_name.get(key, set())
+            candidates |= db_ids_by_mangled.get(key, set())
+            if not candidates:
                 in_index_not_db.append(key)
-            elif db_id != json_id:
+            elif json_id not in candidates:
+                shown = ", ".join(str(i) for i in sorted(candidates)[:5])
+                extra = (
+                    f" (+{len(candidates) - 5} more)"
+                    if len(candidates) > 5
+                    else ""
+                )
                 mismatches.append(
-                    f"'{key}': function_index.json has {json_id}, DB has {db_id}"
+                    f"'{key}': function_index.json has {json_id}, "
+                    f"DB has {shown}{extra}"
                 )
 
         for msg in mismatches:

@@ -2,8 +2,11 @@
 description: Convention for discovering function calls in decompiled code
 globs:
   - ".claude/skills/*/scripts/*.py"
+  - "skills/*/scripts/*.py"
   - ".claude/agents/*/scripts/*.py"
-  - ".claude/helpers/*.py"
+  - "agents/*/scripts/*.py"
+  - ".claude/helpers/**/*.py"
+  - "helpers/**/*.py"
 alwaysApply: true
 ---
 
@@ -53,3 +56,7 @@ calls = extract_function_calls(code)
 # GOOD -- xref ground truth + parser args
 calls = discover_calls_with_xrefs(code, func.get("outbound_xrefs", []))
 ```
+
+Never run a module-wide SQL `LIKE` or regex against `decompiled_code` or
+`assembly_code` to find names. Use `list_functions.py --search` for names
+and `extract_function_data.py` for a known function's body.

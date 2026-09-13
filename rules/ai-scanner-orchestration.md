@@ -58,7 +58,8 @@ The coordinator extracts and assembles these into the skeptic's Task prompt:
    callgraph (which may have 1,000+ nodes including library/API stubs).
 3. Callgraph context file path: `<run_dir>/context/results.json` (for full
    detail if the sub-callgraph is insufficient)
-4. The `extract_function_data.py` command template with `db_path` filled in
+4. The `extract_function_data.py` command template:
+   `extract_function_data.py <db_path> --function <name> | --id <N> --json`
 5. Explicit permission to read any function in the DB beyond `must_read`
 6. Reference material paths (vulnerability_patterns.md, decompiler_pitfalls.md)
 7. The skeptic self-doubt prompt and 4 scanner-specific verification criteria

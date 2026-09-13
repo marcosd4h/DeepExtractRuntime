@@ -52,6 +52,7 @@ from _common import (
 )
 
 from helpers import emit_error, open_individual_analysis_db
+from helpers.assembly_prefix import strip_ea_prefix, strip_ea_prefix_multiline
 from helpers.errors import ErrorCode, db_error_handler, safe_parse_args
 from helpers.json_output import emit_json
 
@@ -182,12 +183,12 @@ def _scan_asm_for_accesses(asm_code: str) -> list[dict]:
     if not asm_code:
         return []
 
-    lines = asm_code.splitlines()
+    lines = strip_ea_prefix_multiline(asm_code).splitlines()
 
     # Detect prologue register aliases (e.g., mov r13, rcx)
     param_map: dict[str, int] = dict(_PARAM_REGS)
     for line in lines[:30]:
-        m = _RE_PROLOGUE_SAVE.search(line.lower())
+        m = _RE_PROLOGUE_SAVE.search(strip_ea_prefix(line).lower())
         if m:
             dest, src = m.group(1), m.group(2)
             pn = _PARAM_REGS.get(src, 0)

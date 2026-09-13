@@ -34,55 +34,43 @@ import json
 import re
 import sys
 
+from pathlib import Path
+
 from _common import (
-    EXTRACTED_CODE_DIR,
+    apply_db_function_ids,
     filter_by_library,
     get_files,
-    get_function_id,
-    get_primary_file,
     has_assembly,
     has_decompiled,
     list_extracted_modules,
     load_function_index,
+    lookup_function as lookup_function_lib,
+    resolve_function_batch,
     resolve_module_dir,
 )
 from helpers.errors import ErrorCode, emit_error, safe_parse_args
-from helpers.json_output import emit_json_list
+from helpers.json_output import emit_json, emit_json_list
+
+
+def _parse_function_name_file(path: str) -> list[str]:
+    raw = Path(path).read_text(encoding="utf-8")
+    names = [n.strip() for n in raw.replace(",", "\n").splitlines() if n.strip()]
+    if not names:
+        emit_error(f"--from-file '{path}' contains no function names", ErrorCode.NO_DATA)
+    return names
 
 
 def lookup_exact(
     function_name: str,
     module_name: str | None = None,
+    workspace_root: str | None = None,
 ) -> list[dict]:
     """Find exact function name matches."""
-    results: list[dict] = []
-    modules = [module_name] if module_name else list_extracted_modules()
-
-    for mod in modules:
-        index = load_function_index(mod)
-        if index is None:
-            continue
-        if function_name in index:
-            entry = index[function_name]
-            mod_dir = resolve_module_dir(mod)
-            entry_files = get_files(entry)
-            primary = entry_files[0] if entry_files else None
-            if primary is None:
-                file_path = None
-            else:
-                file_path = str(mod_dir / primary) if mod_dir else primary
-            results.append({
-                "function_name": function_name,
-                "module": mod,
-                "files": entry_files,
-                "file": primary,
-                "file_path": file_path,
-                "library": entry.get("library"),
-                "function_id": get_function_id(entry),
-                "has_decompiled": has_decompiled(entry),
-                "has_assembly": has_assembly(entry),
-            })
-    return results
+    return lookup_function_lib(
+        function_name,
+        module_name=module_name,
+        workspace_root=workspace_root,
+    )
 
 
 def search_functions(
@@ -93,10 +81,11 @@ def search_functions(
     lib_only: bool = False,
     library: str | None = None,
     limit: int | None = None,
+    workspace_root: str | None = None,
 ) -> list[dict]:
     """Search for functions matching a pattern."""
     results: list[dict] = []
-    modules = [module_name] if module_name else list_extracted_modules()
+    modules = [module_name] if module_name else list_extracted_modules(workspace_root)
 
     if use_regex:
         try:
@@ -107,7 +96,7 @@ def search_functions(
         pat_lower = pattern.lower()
 
     for mod in modules:
-        index = load_function_index(mod)
+        index = load_function_index(mod, workspace_root=workspace_root)
         if index is None:
             continue
 
@@ -121,7 +110,7 @@ def search_functions(
                 if pat_lower not in func_name.lower():
                     continue
 
-            mod_dir = resolve_module_dir(mod)
+            mod_dir = resolve_module_dir(mod, workspace_root)
             entry_files = get_files(entry)
             primary = entry_files[0] if entry_files else None
             if primary is None:
@@ -135,14 +124,16 @@ def search_functions(
                 "file": primary,
                 "file_path": file_path,
                 "library": entry.get("library"),
-                "function_id": get_function_id(entry),
+                "function_id": None,
                 "has_decompiled": has_decompiled(entry),
                 "has_assembly": has_assembly(entry),
             })
 
             if limit and len(results) >= limit:
+                apply_db_function_ids(results, workspace_root=workspace_root)
                 return results
 
+    apply_db_function_ids(results, workspace_root=workspace_root)
     return results
 
 
@@ -191,18 +182,68 @@ def main() -> None:
     parser.add_argument("--lib-only", action="store_true", help="Only library/boilerplate code")
     parser.add_argument("--library", help="Filter by library tag (WIL, STL, WRL, CRT, ETW/TraceLogging)")
     parser.add_argument("--limit", type=int, help="Maximum results to return")
+    parser.add_argument(
+        "--from-file",
+        dest="from_file",
+        metavar="PATH",
+        help="Resolve a batch of function names from a file. Requires --json.",
+    )
+    parser.add_argument(
+        "--skip-library",
+        dest="skip_library",
+        action="store_true",
+        default=False,
+        help="When resolving from --from-file, skip library-tagged entries.",
+    )
+    parser.add_argument(
+        "--workspace-root",
+        dest="workspace_root",
+        help="Extraction root containing extracted_code/ and extracted_dbs/",
+    )
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     args = safe_parse_args(parser)
     if args.function_name_pos and not args.function_name:
         args.function_name = args.function_name_pos
 
+    if args.from_file:
+        if not args.json:
+            emit_error("--from-file requires --json", ErrorCode.INVALID_ARGS)
+        names = _parse_function_name_file(args.from_file)
+        skip_library = bool(args.skip_library) and not args.library
+        result = resolve_function_batch(
+            names,
+            module_name=args.module,
+            skip_library=skip_library,
+            workspace_root=args.workspace_root,
+        )
+        if result.get("skipped_library"):
+            import sys as _sys
+            _sys.stderr.write(
+                f"[warning] Skipped {result['skipped_library']} library-tagged "
+                f"function(s) because --skip-library was set. Re-run without "
+                f"--skip-library to include them.\n"
+            )
+        if args.library:
+            result["functions"] = [
+                f for f in result["functions"] if f.get("library") == args.library
+            ]
+            result["resolved"] = len(result["functions"])
+        emit_json(result)
+        return
+
     if not args.function_name and not args.pattern:
-        emit_error("Provide a function_name or use --search <pattern>", ErrorCode.INVALID_ARGS)
+        emit_error(
+            "Provide a function_name, use --search <pattern>, or use --from-file <path>",
+            ErrorCode.INVALID_ARGS,
+        )
 
     if args.function_name:
-        results = lookup_exact(args.function_name, module_name=args.module)
+        results = lookup_exact(
+            args.function_name,
+            module_name=args.module,
+            workspace_root=args.workspace_root,
+        )
         if not results and not args.json:
-            # Fall back to substring search
             print(f"No exact match for '{args.function_name}'. Trying substring search...\n")
             results = search_functions(
                 args.function_name,
@@ -211,6 +252,7 @@ def main() -> None:
                 lib_only=args.lib_only,
                 library=args.library,
                 limit=args.limit or 20,
+                workspace_root=args.workspace_root,
             )
     else:
         results = search_functions(
@@ -221,6 +263,7 @@ def main() -> None:
             lib_only=args.lib_only,
             library=args.library,
             limit=args.limit,
+            workspace_root=args.workspace_root,
         )
 
     print_results(results, as_json=args.json)
