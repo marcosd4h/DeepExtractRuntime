@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from helpers.errors import ErrorCode, ScriptError, safe_parse_args
+from helpers.individual_analysis_db.records import has_real_decompiled
 
 from .finding_base import VerificationResult
 
@@ -28,7 +29,8 @@ _CONFIDENCE_MULTIPLIERS: dict[str, float] = {
 
 def verify_generic(finding: dict, func: dict) -> VerificationResult:
     """Generic verification for categories without specialized routines."""
-    code = func.get("decompiled_code", "")
+    raw_code = func.get("decompiled_code", "")
+    code = raw_code if has_real_decompiled(raw_code) else ""
     if not code:
         return VerificationResult(
             finding=finding,

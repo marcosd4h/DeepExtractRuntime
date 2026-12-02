@@ -20,12 +20,13 @@ Output directory resolution:
 - **`main.py` with `--cpp-output-dir`**: output goes to `{cpp_output_dir}/{module_name}/`.
 - **`headless_batch_extractor.ps1`**: passes `--cpp-output-dir "{StorageDir}/extracted_code"`, so reports are written to `{StorageDir}/extracted_code/{module_name}/`.
 
-### C++ File Naming
+### C++ and Assembly File Naming
 
 When C++ generation is enabled, functions are grouped into combined files of about **450--500 lines** each to reduce file count:
 
 - **Class methods:** Grouped by class into `{module_name}_{class}_group_1.cpp`, `{module_name}_{class}_group_2.cpp`, etc. Methods are packed in alphabetical order.
 - **Standalone functions:** Grouped into `{module_name}_standalone_group_1.cpp`, `{module_name}_standalone_group_2.cpp`, etc. Functions are packed in alphabetical order.
+- **Assembly listings (`--generate-asm`):** Grouped into `{module_name}_{class}_group_1.asm`, `{module_name}_standalone_group_1.asm`, and `{module_name}_library_group_1.asm` (for FLIRT library functions), indexed via `function_index.json` `asm_files`.
 
 Class and function names are sanitized: `::` is replaced with `_`, invalid filename characters are removed, and components are truncated to 100 characters. The generator also caps total filename length to avoid OS path limits, appending a hash if needed. If a name collision occurs, a numeric suffix (e.g., `_2`) is appended.
 
@@ -50,12 +51,14 @@ The Markdown report provides a structured overview of the analyzed binary, inclu
    - **Security Features**: Status of ASLR/DEP/CFG/SEH, plus SafeSEH/CFG metadata when available.
    - **DLL Characteristics**: Raw and decoded `DllCharacteristics` flags.
    - **Rich Header**: Compiler/linker toolchain metadata when present.
+   - **TLS Directory**: Full `IMAGE_TLS_DIRECTORY32/64` rebased EAs (populated even when `AddressOfCallBacks == 0`).
    - **TLS Callbacks**: Thread Local Storage callbacks with security-analysis metadata.
-   - **Load Configuration**: SEH/CFG guard table pointers and related fields.
+   - **Data Directories**: Deterministic `DataDirectory[0..15]` table plus PE `machine` and `subsystem`.
+   - **Load Configuration**: Security cookie (`security_cookie`), SEH, CFG (`guard_cf_*`), and XFG (`guard_xfg_*`) guard pointers and flags.
    - **Exception Information**: Exception directory presence and size.
    - **CLR Metadata (.NET only)**: CLR header fields when the binary is a .NET assembly.
 5. **Function Summary**:
-   - **Total Functions Extracted** equals the number of functions with decompiled output that is not `null`, not `"Decompiler not available"`, and not `"Decompilation failed: …"` (the same filter used to generate `.cpp` files).
+   - **Total Functions Extracted** equals the number of functions passing `DECOMPILATION_FAILURE_SQL_FILTER` (not `null`/empty, not any of the 5 `DECOMPILATION_FAILURE_EXACT` sentinels, and not starting with `"Decompilation failed:"` — the same filter used to generate `.cpp` files).
    - **Class Methods** and **Standalone Functions** are derived from the full `functions` table and grouped by `::` naming, so they can include functions that did not produce `.cpp` output.
    - Markdown output is truncated for readability: top 20 classes, 50 methods per class, and 200 standalone functions (with “... more” indicators).
 
@@ -95,7 +98,9 @@ The `file_info.json` file contains the same data points as the Markdown report, 
     "file_modified_date": "string | null",
     "pdb_path": "string | null",
     "is_net_assembly": "boolean | null",
-    "idb_cache_path": "string | null"
+    "idb_cache_path": "string | null",
+    "pe_image_base": "string | null",
+    "ida_image_base": "string | null"
   },
   "entry_points": [
     {
@@ -242,13 +247,44 @@ The `file_info.json` file contains the same data points as the Markdown report, 
       "threat_level": "MINIMAL | LOW | MEDIUM | HIGH"
     }
   ],
+  "tls_directory": {
+    "present": boolean,
+    "directory_rva": "string | null",
+    "directory_size": number,
+    "start_address_of_raw_data_ea": "string | null",
+    "end_address_of_raw_data_ea": "string | null",
+    "address_of_index_ea": "string | null",
+    "address_of_callbacks_ea": "string | null",
+    "size_of_zero_fill": number,
+    "characteristics": "string | null"
+  } | null,
+  "data_directories": {
+    "machine": number,
+    "machine_hex": "string",
+    "subsystem": number,
+    "magic": "string",
+    "pe_image_base": "string | null",
+    "ida_image_base": "string | null",
+    "directories": [
+      {
+        "index": number,
+        "name": "string",
+        "rva": number,
+        "size": number
+      }
+    ]
+  } | null,
   "load_config": {
     "present": boolean,
     "size": number,
+    "security_cookie": "string | null",
     "se_handler_table": "string",
     "se_handler_count": number,
     "guard_cf_check_function": "string",
     "guard_cf_dispatch": "string",
+    "guard_xfg_check_function": "string | null",
+    "guard_xfg_dispatch": "string | null",
+    "guard_xfg_table_dispatch": "string | null",
     "guard_flags": "string"
   } | null,
   "exception_info": {
@@ -287,7 +323,7 @@ Array of identified entry points produced by multi-method detection (`ida_entry_
 
 Structured lists of imported and exported symbols.
 
-- `imports` merges delay-load imports into the same list. Each function entry includes `is_delay_loaded` (`true` for delay-load). Regular import entries include `raw_name` and `raw_name_mangled`; delay-load entries omit those fields and use `address: null`.
+- `imports` merges delay-load imports into the same list. Each function entry includes `is_delay_loaded` (`true` for delay-load). In schema v4, delay-load entries carry their rebased `.didat` slot hex `"address"` (matching `imports.iat_ea`) rather than `null`. Regular import entries also include `raw_name` and `raw_name_mangled`.
 - `module_name` is API-set resolved (e.g., `api-ms-win-core-file-l1-1-0.dll` -> `kernel32.dll`); the original name is preserved as `raw_module_name`. `resolved_module` is present only when `is_api_set` is true. Imports are capped at 1000 modules in database storage.
 - `exports` include `raw_name` and `raw_name_mangled`. `forwarded_to` is present only when `is_forwarded` is true. Exports are capped at 5000 entries in database storage.
 - **Legacy note**: If `imports` is missing but `combined_imports` exists in the database, the generator will fall back to `combined_imports` (the current pipeline does not write `combined_imports`).
@@ -311,11 +347,19 @@ Visual Studio-specific metadata containing compiler/linker versioning informatio
 
 ### tls_callbacks
 
-Detailed TLS callback metadata with security-analysis fields (string usage, API calls, anti-debug indicators, threat scoring). The list is capped at 256 entries in database storage and is empty when no TLS directory is present.
+Detailed TLS callback metadata with security-analysis fields (string usage, API calls, anti-debug indicators, threat scoring). The list is capped at 256 entries in database storage and is empty when no TLS callbacks are registered.
+
+### tls_directory
+
+Full `IMAGE_TLS_DIRECTORY32/64` metadata with EAs rebased from `pe_image_base` to `ida_image_base`. Populated whenever `DataDirectory[9]` is present — even when `AddressOfCallBacks == 0` (static `__declspec(thread)` TLS), in which case `address_of_callbacks_ea` is `null` while `start_address_of_raw_data_ea`, `end_address_of_raw_data_ea`, and `address_of_index_ea` remain populated.
+
+### data_directories
+
+Deterministic 16-entry `DataDirectory[0..15]` summary (`index`, `name`, `rva`, `size`) alongside `machine`, `machine_hex`, `subsystem`, `magic`, `pe_image_base`, and `ida_image_base`. Recovered from `pefile` when available or from the `$ PE header` IDA netnode on bare-`.i64` extraction.
 
 ### load_config
 
-Load configuration fields (SEH, CFG guard pointers, and guard flags). When the load-config directory is absent, this is `null`.
+Load configuration fields (`security_cookie`, SafeSEH `se_handler_table`/`se_handler_count`, Control Flow Guard `guard_cf_check_function`/`guard_cf_dispatch`, Extended Flow Guard `guard_xfg_check_function`/`guard_xfg_dispatch`/`guard_xfg_table_dispatch`, and `guard_flags`), with IDB PE header / `$ PE header` netnode fallback on bare-`.i64` extractions. When the load-config directory is absent, this is `null`.
 
 ### exception_info
 

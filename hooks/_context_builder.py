@@ -55,6 +55,8 @@ def build_context(
     commands_readme_overview: str | None = None,
     agents_readme_overview: str | None = None,
     workspace_rules: list[str] | None = None,
+    scratchpad_display_path: str | None = None,
+    workspace_root: Path | None = None,
 ) -> str:
     """Assemble the Markdown context message for injection."""
     lines: list[str] = []
@@ -90,19 +92,19 @@ def build_context(
     lines.append("")
 
     lines.append(
-        "**Read `.claude/CLAUDE.md`** for runtime architecture, "
+        "**Read `.claude/AGENTS.md` (or `.claude/CLAUDE.md`)** for runtime architecture, "
         "conventions, and getting-started guide."
     )
     if workspace_rules:
         rules_str = ", ".join(f"`{r}`" for r in workspace_rules)
         lines.append(
-            f"**Workspace rules** (`.cursor/rules/`): {rules_str} "
+            f"**Workspace rules** (`.cursor/rules/` or `.claude/rules/`): {rules_str} "
             "-- read and follow all rules in this directory."
         )
     lines.append("")
 
     if _is_level_enabled(context_level, "standard"):
-        _build_ipc_summary_line(lines)
+        _build_ipc_summary_line(lines, workspace_root=workspace_root)
 
     if not _is_level_enabled(context_level, "standard"):
         _build_minimal_component_list(lines, skills, agent_names, command_names)
@@ -144,7 +146,7 @@ def build_context(
         _build_triage_section(lines, triage_summaries)
 
     if session_id:
-        _build_session_section(lines, session_id)
+        _build_session_section(lines, session_id, scratchpad_display_path)
 
     return "\n".join(lines)
 
@@ -178,11 +180,11 @@ def _build_minimal_component_list(
         lines.append("")
 
 
-def _build_ipc_summary_line(lines: list[str]) -> None:
+def _build_ipc_summary_line(lines: list[str], *, workspace_root: Path | None = None) -> None:
     """Add a one-line IPC server summary for workspace modules."""
     try:
         from helpers.ipc_workspace import discover_workspace_ipc_servers
-        result = discover_workspace_ipc_servers()
+        result = discover_workspace_ipc_servers(workspace_root=workspace_root)
         summary = result.get("summary", {})
         com_n = summary.get("com_modules", 0)
         rpc_n = summary.get("rpc_modules", 0)
@@ -596,13 +598,18 @@ def _build_triage_section(
     lines.append("")
 
 
-def _build_session_section(lines: list[str], session_id: str) -> None:
+def _build_session_section(
+    lines: list[str],
+    session_id: str,
+    scratchpad_display_path: str | None = None,
+) -> None:
     lines.append("")
     lines.append("### Session")
     lines.append("")
     lines.append(f"Session ID: `{session_id}`")
+    pad_path = scratchpad_display_path or f".claude/hooks/scratchpads/{session_id}.md"
     lines.append(
-        f"Scratchpad: `.claude/hooks/scratchpads/{session_id}.md`"
+        f"Scratchpad: `{pad_path}`"
     )
     lines.append(
         "*When the grind-loop protocol requires a scratchpad, "

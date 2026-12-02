@@ -28,7 +28,7 @@ EXTRACTED_CODE_DIR = WORKSPACE_ROOT / "extracted_code"
 FUNCTION_INDEX_FILENAME = "function_index.json"
 
 # Library tags as defined in the function_index format reference
-LIBRARY_TAGS = frozenset({"WIL", "STL", "WRL", "CRT", "ETW/TraceLogging"})
+LIBRARY_TAGS = frozenset({"WIL", "STL", "WRL", "CRT", "ETW/TraceLogging", "FLIRT_LIB"})
 
 _cached_module_list: list[str] | None = None
 _cached_module_list_mtime: float = 0.0
@@ -319,19 +319,25 @@ def load_all_function_indexes(
 # ---------------------------------------------------------------------------
 
 
+def is_flirt_lib(entry: dict[str, Any]) -> bool:
+    """Return True if *entry* is flagged as an IDA FLIRT/FUNC_LIB library function."""
+    return bool(entry.get("is_flirt_lib", False)) or entry.get("library") == "FLIRT_LIB"
+
+
+def get_library_tag(entry: dict[str, Any]) -> Optional[str]:
+    """Return the library tag (including ``'FLIRT_LIB'``) or None for application code."""
+    tag = entry.get("library")
+    return tag if tag is not None else ("FLIRT_LIB" if is_flirt_lib(entry) else None)
+
+
 def is_library_function(entry: dict[str, Any]) -> bool:
     """Check if a function_index entry represents library/boilerplate code."""
-    return entry.get("library") is not None
+    return get_library_tag(entry) is not None
 
 
 def is_application_function(entry: dict[str, Any]) -> bool:
     """Check if a function_index entry represents application (non-library) code."""
-    return entry.get("library") is None
-
-
-def get_library_tag(entry: dict[str, Any]) -> Optional[str]:
-    """Return the library tag or None for application code."""
-    return entry.get("library")
+    return get_library_tag(entry) is None
 
 
 def get_files(entry: dict[str, Any]) -> list[str]:
@@ -351,6 +357,34 @@ def get_primary_file(entry: dict[str, Any]) -> str | None:
     """Return the primary .cpp file for a function, or None."""
     files = get_files(entry)
     return files[0] if files else None
+
+
+def get_asm_files(entry: dict[str, Any]) -> list[str]:
+    """Return list of .asm files for a function index entry."""
+    asm_files = entry.get("asm_files")
+    if isinstance(asm_files, list):
+        return [f for f in asm_files if isinstance(f, str)]
+    f = entry.get("asm_file")
+    return [f] if isinstance(f, str) else []
+
+
+def get_primary_asm_file(entry: dict[str, Any]) -> str | None:
+    """Return the primary .asm file for a function, or None."""
+    asm_files = get_asm_files(entry)
+    return asm_files[0] if asm_files else None
+
+
+def get_address(entry: dict[str, Any]) -> str | None:
+    """Return the hex address string from a function_index entry, or None."""
+    addr = entry.get("address")
+    if isinstance(addr, str) and addr:
+        return addr
+    if isinstance(addr, int) and not isinstance(addr, bool):
+        from ..individual_analysis_db.records import to_unsigned_ea
+
+        u64 = to_unsigned_ea(addr)
+        return f"0x{u64:X}" if u64 is not None else None
+    return None
 
 
 def has_decompiled(entry: dict[str, Any]) -> bool:
@@ -456,11 +490,11 @@ def filter_by_library(
         Filtered dict with matching entries.
     """
     if library:
-        return {k: v for k, v in index.items() if v.get("library") == library}
+        return {k: v for k, v in index.items() if get_library_tag(v) == library}
     if app_only:
-        return {k: v for k, v in index.items() if v.get("library") is None}
+        return {k: v for k, v in index.items() if is_application_function(v)}
     if lib_only:
-        return {k: v for k, v in index.items() if v.get("library") is not None}
+        return {k: v for k, v in index.items() if is_library_function(v)}
     return index
 
 
@@ -495,7 +529,7 @@ def group_by_library(index: dict[str, dict[str, Any]]) -> dict[Optional[str], li
     """
     groups: dict[Optional[str], list[str]] = {}
     for func_name, entry in index.items():
-        tag = entry.get("library")
+        tag = get_library_tag(entry)
         groups.setdefault(tag, []).append(func_name)
     return groups
 
@@ -504,8 +538,8 @@ def compute_stats(index: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Compute summary statistics for a function index.
 
     Returns dict with total_functions, app_functions, library_functions,
-    library_breakdown, file_count, files, decompiled_count, assembly_count,
-    and no_decompiled_count.
+    library_breakdown, flirt_lib_count, file_count, files, decompiled_count,
+    assembly_count, and no_decompiled_count.
     """
     lib_groups = group_by_library(index)
     file_groups = group_by_file(index)
@@ -518,6 +552,7 @@ def compute_stats(index: dict[str, dict[str, Any]]) -> dict[str, Any]:
         if tag is not None:
             breakdown[tag] = len(funcs)
 
+    flirt_lib_count = sum(1 for entry in index.values() if is_flirt_lib(entry))
     decompiled_count = sum(1 for entry in index.values() if has_decompiled(entry))
     assembly_count = sum(1 for entry in index.values() if has_assembly(entry))
     no_decompiled_count = len(index) - decompiled_count
@@ -528,6 +563,7 @@ def compute_stats(index: dict[str, dict[str, Any]]) -> dict[str, Any]:
         "app_functions": app_count,
         "library_functions": lib_count,
         "library_breakdown": breakdown,
+        "flirt_lib_count": flirt_lib_count,
         "file_count": len(files),
         "files": files,
         "decompiled_count": decompiled_count,
@@ -636,13 +672,24 @@ def lookup_function(
                 file_path = None
             else:
                 file_path = str(mod_dir / primary) if mod_dir else primary
+            entry_asm_files = get_asm_files(entry)
+            primary_asm = entry_asm_files[0] if entry_asm_files else None
+            if primary_asm is None:
+                asm_file_path = None
+            else:
+                asm_file_path = str(mod_dir / primary_asm) if mod_dir else primary_asm
             results.append({
                 "function_name": function_name,
                 "module": mod,
                 "files": entry_files,
                 "file": primary,
                 "file_path": file_path,
-                "library": entry.get("library"),
+                "asm_files": entry_asm_files,
+                "asm_file": primary_asm,
+                "asm_file_path": asm_file_path,
+                "address": get_address(entry),
+                "library": get_library_tag(entry),
+                "is_flirt_lib": is_flirt_lib(entry),
                 "function_id": None,
                 "has_decompiled": has_decompiled(entry),
                 "has_assembly": has_assembly(entry),
@@ -673,6 +720,26 @@ def resolve_function_file(
     if not file_path:
         return None
     return Path(file_path)
+
+
+def resolve_asm_file(
+    function_name: str,
+    module_name: Optional[str] = None,
+    *,
+    workspace_root: Path | str | None = None,
+) -> Optional[Path]:
+    """Resolve a function name to its absolute .asm file path, or None."""
+    matches = lookup_function(
+        function_name,
+        module_name=module_name,
+        workspace_root=workspace_root,
+    )
+    if not matches:
+        return None
+    asm_file_path = matches[0].get("asm_file_path")
+    if not asm_file_path:
+        return None
+    return Path(asm_file_path)
 
 
 def resolve_function_batch(
@@ -712,13 +779,24 @@ def resolve_function_batch(
         primary = entry_files[0] if entry_files else None
         mod_dir = mod_dirs.get(mod)
         file_path = str(mod_dir / primary) if (primary and mod_dir) else primary
+        entry_asm_files = get_asm_files(entry)
+        primary_asm = entry_asm_files[0] if entry_asm_files else None
+        asm_file_path = (
+            str(mod_dir / primary_asm) if (primary_asm and mod_dir) else primary_asm
+        )
         return {
             "function_name": name,
             "function_id": None,
             "module": mod,
+            "files": entry_files,
             "file": primary,
             "file_path": file_path,
-            "library": entry.get("library"),
+            "asm_files": entry_asm_files,
+            "asm_file": primary_asm,
+            "asm_file_path": asm_file_path,
+            "address": get_address(entry),
+            "library": get_library_tag(entry),
+            "is_flirt_lib": is_flirt_lib(entry),
             "resolved_via": via,
         }
 
@@ -730,7 +808,7 @@ def resolve_function_batch(
         if matches:
             usable: list[tuple[str, dict[str, Any]]] = []
             for mod, entry in matches:
-                if skip_library and entry.get("library") is not None:
+                if skip_library and is_library_function(entry):
                     skipped_library += 1
                     continue
                 usable.append((mod, entry))
@@ -753,7 +831,7 @@ def resolve_function_batch(
                         candidates.append((mod, k, entry))
             if len(candidates) == 1:
                 mod, k, entry = candidates[0]
-                if skip_library and entry.get("library") is not None:
+                if skip_library and is_library_function(entry):
                     skipped_library += 1
                     continue
                 resolved.append(_build_entry(name, mod, entry, via="short_name"))
@@ -935,7 +1013,7 @@ def get_library_tag_for_function(
     entry = function_index.get(function_name)
     if entry is None:
         return None
-    return entry.get("library")
+    return get_library_tag(entry)
 
 
 # ---------------------------------------------------------------------------
@@ -948,7 +1026,7 @@ def add_app_only_argument(parser) -> None:
 
     Scripts that iterate over all functions in a module should call this
     during argument setup and check ``args.app_only`` to filter library
-    boilerplate (WIL, STL, WRL, CRT, ETW) from results.
+    boilerplate (WIL, STL, WRL, CRT, ETW, FLIRT_LIB) from results.
 
     Usage::
 
@@ -963,7 +1041,7 @@ def add_app_only_argument(parser) -> None:
         action="store_true",
         default=False,
         dest="app_only",
-        help="Exclude library boilerplate (WIL, STL, WRL, CRT, ETW) from results",
+        help="Exclude library boilerplate (WIL, STL, WRL, CRT, ETW, FLIRT_LIB) from results",
     )
 
 
@@ -972,12 +1050,10 @@ def filter_application_functions(
 ) -> dict[str, dict[str, Any]]:
     """Return a copy of *function_index* with library entries removed.
 
-    Keeps only entries where ``library`` is ``None`` (application code).
-    Equivalent to ``filter_by_library(index, None)`` but with a clearer name
-    for the common ``--app-only`` use case.
+    Keeps only entries where ``is_application_function(entry)`` is True.
     """
     return {
         name: entry
         for name, entry in function_index.items()
-        if entry.get("library") is None
+        if is_application_function(entry)
     }

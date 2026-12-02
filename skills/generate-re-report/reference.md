@@ -8,10 +8,10 @@ Detailed reference for section data sources, API taxonomy categories, string cat
 |---|---|---|
 | 1. Executive Summary | `file_info.*`, imports, function count | `generate_report.py` |
 | 2. Provenance & Build | `rich_header`, `pdb_path`, `time_date_stamp_str`, `is_net_assembly`, `clr_metadata` | `generate_report.py` |
-| 3. Binary Structure | `dll_characteristics`, `sections` | `generate_report.py` |
-| 4. External Interface | `imports`, `exports` | `analyze_imports.py` |
-| 5. Internal Architecture | `function_name` (class detection via `::`), `mangled_name` | `generate_report.py` |
-| 6. Complexity Hotspots | `loop_analysis`, `simple_inbound_xrefs`, `simple_outbound_xrefs`, `global_var_accesses`, `assembly_code`, `analysis_errors`, `stack_frame` | `analyze_complexity.py` |
+| 3. Binary Structure | `dll_characteristics`, `sections`, Schema v4 `pe_image_base`, `ida_image_base`, `data_directories`, `tls_directory`, `load_config`, `segments` | `generate_report.py` |
+| 4. External Interface | `db.get_imports()` (v3/v4 `imports` table or `file_info.imports`), `exports` | `analyze_imports.py` |
+| 5. Internal Architecture | `function_name` (class detection via `::`), `mangled_name`, `function_index.json` (`FLIRT_LIB`) | `generate_report.py` |
+| 6. Complexity Hotspots | `loop_analysis` (`loops`, `switches`), `simple_inbound_xrefs`, `simple_outbound_xrefs`, `global_var_accesses`, `assembly_code`, `analysis_errors` (`partition_analysis_diagnostics`), `stack_frame` v2 (`has_gs_cookie`) | `analyze_complexity.py` |
 | 7. String Intelligence | `string_literals` (all functions) | `analyze_strings.py` |
 | 8. Cross-Reference Topology | `simple_outbound_xrefs`, `simple_inbound_xrefs`, `exports`, `entry_point` | `analyze_topology.py` |
 | 9. Anomalies | `tls_callbacks`, `analysis_errors`, `assembly_code` (size), `global_var_accesses` | `generate_report.py` |

@@ -13,6 +13,7 @@ from .calling_conventions import (
     PARAM_REGS_X64,
     STACK_REGS,
 )
+from .individual_analysis_db.records import has_real_decompiled
 
 
 def _parse_int_literal(text: str) -> int:
@@ -36,7 +37,7 @@ def scan_batch_struct_accesses(
     type_sizes: dict[str, int],
 ) -> list[dict[str, Any]]:
     """Batch-lift style scanning output: base/offset/size/type_name/pattern."""
-    if not decompiled_code:
+    if not has_real_decompiled(decompiled_code):
         return []
 
     type_choice = _type_choice_regex(type_sizes)

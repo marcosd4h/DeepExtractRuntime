@@ -141,7 +141,7 @@ def build_app_name_set(db_path: str) -> Optional[set[str]]:
 
     Returns None if the function_index is not available.
     """
-    from helpers import filter_by_library
+    from helpers.function_index.index import filter_by_library
     idx = load_index_for_db(db_path)
     if idx is None:
         return None
@@ -150,12 +150,13 @@ def build_app_name_set(db_path: str) -> Optional[set[str]]:
 
 def get_library_tag_from_index(fname: str, function_index: Optional[dict]) -> Optional[str]:
     """Return the library tag for a function from the function_index, or None."""
+    from helpers.function_index.index import get_library_tag
     if function_index is None:
         return None
     entry = function_index.get(fname)
     if entry is None:
         return None
-    return entry.get("library")
+    return get_library_tag(entry)
 
 
 def open_tracking_db():

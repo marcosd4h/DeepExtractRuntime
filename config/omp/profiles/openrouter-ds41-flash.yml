@@ -1,0 +1,30 @@
+# openrouter-ds41-flash profile: pinned OpenRouter DeepSeek V4.1 Flash configuration.
+#
+# Usage:
+#   omp --mode rpc --cwd <project_root> \
+#     --session-dir <project_root>/work/omp/transcripts \
+#     --model openrouter/deepseek/deepseek-v4.1-flash \
+#     --config .claude/config/omp/profiles/openrouter-ds41-flash.yml
+#
+# Requires OPENROUTER_API_KEY in the environment or config/secrets.env.
+
+modelRoles:
+  default: openrouter/deepseek/deepseek-v4.1-flash
+  smol: openrouter/deepseek/deepseek-v4.1-flash
+
+defaultThinkingLevel: high
+
+tools:
+  approvalMode: yolo
+
+async:
+  enabled: true
+bash:
+  autoBackground:
+    enabled: true
+
+retry:
+  enabled: true
+  maxRetries: 5
+  baseDelayMs: 500
+  maxDelayMs: 120000

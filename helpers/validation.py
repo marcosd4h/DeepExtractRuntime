@@ -31,7 +31,35 @@ from .db_paths import DB_NAME_RE, normalize_module_name, resolve_db_path, worksp
 
 # Expected tables and columns for individual analysis DBs.
 _ANALYSIS_REQUIRED_TABLES = {"functions", "file_info"}
-_ANALYSIS_OPTIONAL_TABLES = {"schema_version"}
+_ANALYSIS_OPTIONAL_TABLES = {
+    "schema_version",
+    "imports",
+    "globals",
+    "segments",
+    "function_xrefs",
+}
+
+_SEGMENTS_REQUIRED_COLUMNS = frozenset({
+    "seg_index",
+    "name",
+    "start_ea",
+    "end_ea",
+    "virtual_size",
+    "perm",
+    "seg_type",
+    "compression",
+    "data_blob",
+})
+
+_FUNCTION_XREFS_REQUIRED_COLUMNS = frozenset({
+    "source_id",
+    "target_id",
+    "target_name",
+    "target_module",
+    "function_type",
+    "xref_type",
+    "direction",
+})
 
 _FUNCTIONS_REQUIRED_COLUMNS = frozenset({
     "function_id",
@@ -99,12 +127,14 @@ _TRACKING_REQUIRED_COLUMNS = frozenset({
 })
 
 # Set-driven schema-version gate. The producer (DeepExtractIDA) bumped
-# the analysis DB schema from v1 to v3; v2 is the intermediate
-# non-destructive migration. The validator accepts any version in the
-# set and only warns for versions strictly greater than the latest
-# known one. LATEST_KNOWN_SCHEMA_VERSION is DERIVED from the set (max)
-# so a future bump cannot forget a separate LATEST constant.
-ACCEPTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3})
+# the analysis DB schema from v1 through v4 (v2 adds function_address;
+# v3 adds function_end_address/size/flags + imports/globals tables; v4
+# adds PE header/base/data_directories/tls_directory + segments table).
+# The validator accepts any version in the set and only warns for
+# versions strictly greater than the latest known one.
+# LATEST_KNOWN_SCHEMA_VERSION is DERIVED from the set (max) so a future
+# bump cannot forget a separate LATEST constant.
+ACCEPTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4})
 LATEST_KNOWN_SCHEMA_VERSION: int = max(ACCEPTED_SCHEMA_VERSIONS)
 
 
@@ -164,10 +194,11 @@ def _get_tables(conn: sqlite3.Connection) -> set[str]:
 
 # Allowlist for _get_columns so it does not raise ValueError when
 # inspecting tables the runtime consumes. imports/globals are the v3
-# relational complement (optional on v1).
+# relational complement; segments is the v4 compressed-blob table
+# (optional on older schemas).
 _ALLOWED_TABLES = frozenset({
     "functions", "file_info", "analyzed_files", "schema_version",
-    "imports", "globals",
+    "imports", "globals", "segments", "function_xrefs",
 })
 
 
@@ -247,6 +278,26 @@ def validate_analysis_db(db_path: str, *, deep: bool = False) -> ValidationResul
                 "Missing columns in 'file_info' table: "
                 f"{sorted(missing_file_info_cols)}"
             )
+
+        # Optional relational tables: validate expected columns when present,
+        # without warning on empty tables in migrated v3->v4 DBs.
+        if "segments" in tables:
+            seg_cols = _get_columns(conn, "segments")
+            missing_seg_cols = _SEGMENTS_REQUIRED_COLUMNS - seg_cols
+            if missing_seg_cols:
+                result.add_error(
+                    "Missing columns in 'segments' table: "
+                    f"{sorted(missing_seg_cols)}"
+                )
+
+        if "function_xrefs" in tables:
+            fx_cols = _get_columns(conn, "function_xrefs")
+            missing_fx_cols = _FUNCTION_XREFS_REQUIRED_COLUMNS - fx_cols
+            if missing_fx_cols:
+                result.add_error(
+                    "Missing columns in 'function_xrefs' table: "
+                    f"{sorted(missing_fx_cols)}"
+                )
 
         # Schema version
         if "schema_version" in tables:

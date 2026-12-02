@@ -43,6 +43,7 @@ from .db_paths import (
     workspace_root_from_tracking_db,
 )
 from .errors import log_warning
+from .individual_analysis_db.records import has_real_decompiled
 
 _log = logging.getLogger(__name__)
 
@@ -392,7 +393,7 @@ class ModuleResolver:
                         "db_path": db_path,
                         "function_name": func.function_name,
                         "function_id": func.function_id,
-                        "has_decompiled": bool(func.decompiled_code),
+                        "has_decompiled": has_real_decompiled(func.decompiled_code),
                     })
                     if len(results) >= max_results:
                         break
@@ -434,7 +435,7 @@ class ModuleResolver:
                             "db_path": db_path,
                             "function_name": func.function_name,
                             "function_id": func.function_id,
-                            "has_decompiled": bool(func.decompiled_code),
+                            "has_decompiled": has_real_decompiled(func.decompiled_code),
                         })
                         if len(results) >= max_results:
                             break
@@ -469,7 +470,7 @@ class ModuleResolver:
                     "function_name": func.function_name,
                     "function_id": func.function_id,
                     "function_signature": func.function_signature or "",
-                    "has_decompiled": bool(func.decompiled_code),
+                    "has_decompiled": has_real_decompiled(func.decompiled_code),
                     "has_assembly": bool(func.assembly_code),
                 }
         except (OSError, RuntimeError, sqlite3.Error) as exc:
@@ -527,7 +528,7 @@ class ModuleResolver:
                             "db_path": db_path,
                             "function_name": func.function_name,
                             "function_id": func.function_id,
-                            "has_decompiled": bool(func.decompiled_code),
+                            "has_decompiled": has_real_decompiled(func.decompiled_code),
                         }
             except (OSError, RuntimeError, sqlite3.Error) as exc:
                 log_warning(f"Skipping {file_name} during batch resolve: {exc}", "DB_ERROR")

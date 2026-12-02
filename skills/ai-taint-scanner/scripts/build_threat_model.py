@@ -33,6 +33,7 @@ from _common import (
     safe_parse_args,
     status_message,
 )
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.script_runner import run_skill_script
 
 
@@ -199,7 +200,8 @@ def _infer_tainted_params(
                 return [{"param": 1, "reason": "first parameter (default)"}]
             func = matches[0]
             sig = func.function_signature or ""
-            code = func.decompiled_code or ""
+            raw_code = func.decompiled_code or ""
+            code = raw_code if has_real_decompiled(raw_code) else ""
 
             max_idx = 0
             for m in _PARAM_RE.finditer(sig + " " + code[:500]):

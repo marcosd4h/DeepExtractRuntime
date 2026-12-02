@@ -1,2 +1,10 @@
+# Line-ending rules for cross-platform launchers and byte-identical bootstrap docs
+bin/deepextract-omp text eol=lf
+AGENTS.md text eol=lf
+CLAUDE.md text eol=lf
+bootstrap/AGENTS.md text eol=lf
+bootstrap/CLAUDE.md text eol=lf
+*.cmd text eol=crlf
+
 # Exclude auto-generated C# RPC client stubs from language statistics
 config/assets/rpc_data/rpc_clients_26200_7840/*.cs linguist-generated=true

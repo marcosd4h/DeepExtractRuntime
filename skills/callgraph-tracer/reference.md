@@ -66,14 +66,17 @@ All scripts in this skill automatically filter out `data` and `vtable` refs from
 
 Same structure. `function_id` non-null means the caller is in the same module.
 
-### Detailed outbound_xrefs (advanced)
+### Detailed outbound_xrefs & loop_analysis["switches"] (advanced)
 
-For indirect calls, vtable dispatch, and jump tables, use `outbound_xrefs` (not `simple_outbound_xrefs`). Additional fields:
+For indirect calls, CFG dispatch, vtable dispatch, and jump tables, `analyze_detailed_xrefs.py` inspects `outbound_xrefs` plus `loop_analysis["switches"]` (and emits `transitive_callees` via `CallGraph` when `--depth > 1`):
 
-- `is_vtable_call`, `vtable_info`: Virtual method call metadata
-- `is_indirect_call`, `indirect_call_info`: Indirect call resolution
-- `is_jump_table_target`, `jump_table_detection_confidence`: Jump table targets
-- `call_confidence`: Resolution confidence (0-100)
+- `is_vtable_call`, `vtable_info`: Virtual method call metadata (`vtable_address`, `vtable_name`, `method_offset`, `vtable_size`)
+- `is_indirect_call`, `indirect_call_info`: Indirect call resolution (`call_type`, `confidence`, `analysis_method`)
+- `is_cfg_dispatch`: `true` when dispatched via `_guard_dispatch_icall*` / `_guard_xfg_dispatch_icall*`
+- `is_tail_call`, `is_thunk_resolved`, `original_target_name`: Thunk and tail-call resolution provenance
+- `is_jump_table_target`, `jump_table_detection_confidence`: Inter-function tail-call jump-table targets
+- `loop_analysis["switches"]`: Intra-function switch/jump-table descriptors (`ea`, `ncases`, `method`, `targets`, optional `default_ea`)
+- `call_confidence`: Resolution confidence on a **`0..100` float scale** (normalized if legacy `0..1` values appear; edges `< 80.0` are flagged as low-confidence)
 
 ---
 
@@ -152,6 +155,7 @@ All scripts follow the same pattern:
         ├── SKILL.md
         ├── reference.md
         └── scripts/
+            ├── analyze_detailed_xrefs.py
             ├── build_call_graph.py
             ├── chain_analysis.py
             ├── cross_module_resolve.py

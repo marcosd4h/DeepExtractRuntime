@@ -40,6 +40,7 @@ from _common import (
 from helpers import resolve_function, search_functions_by_pattern
 from helpers.errors import ErrorCode, ScriptError, db_error_handler, emit_error, safe_parse_args
 from helpers.extract_payload import function_record_to_extract_dict, parse_slice_spec
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
 
 
@@ -80,7 +81,7 @@ def search_functions(db_path: str, pattern: str, *, as_json: bool = False) -> No
                     pattern,
                     function_index=decompiled_index,
                 )
-                if func.decompiled_code
+                if has_real_decompiled(func.decompiled_code)
             ]
             if not results:
                 if as_json:

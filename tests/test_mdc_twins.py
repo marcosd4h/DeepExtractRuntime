@@ -11,7 +11,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
+
+yaml = pytest.importorskip("yaml")
 
 REPO = Path(__file__).resolve().parents[1]
 RULES = REPO / "rules"

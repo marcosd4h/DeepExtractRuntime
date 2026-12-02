@@ -53,6 +53,10 @@ from _common import (
 from helpers import get_function_id, load_function_index_for_db, open_individual_analysis_db, search_index
 from helpers.cache import get_cached, cache_result
 from helpers.errors import db_error_handler, safe_parse_args
+from helpers.individual_analysis_db.records import (
+    is_vtable_slot_function,
+    parse_vtable_context_classes,
+)
 from helpers.json_output import emit_json_list
 from helpers.rpc_index import get_rpc_index
 from helpers.com_index import get_com_index
@@ -304,13 +308,27 @@ def discover_tls_callbacks(db, function_index: dict | None = None) -> list[Entry
 
 
 def discover_com_vtable_methods(db, all_funcs: list | None = None) -> list[EntryPoint]:
-    """Find COM/WRL vtable methods from vtable_contexts across all functions."""
+    """Find COM/WRL vtable methods from validated vtable_contexts and rtti_vtable across all functions."""
     results: list[EntryPoint] = []
     seen_names: set[str] = set()
+    guard_eas = (
+        db.get_cfg_guard_target_eas()
+        if hasattr(db, "get_cfg_guard_target_eas")
+        else frozenset()
+    )
 
     if all_funcs is None:
         all_funcs = db.get_all_functions()
     for func in all_funcs:
+        name = func.function_name
+        if not name or name in seen_names:
+            continue
+        if not is_vtable_slot_function(func, guard_target_eas=guard_eas):
+            continue
+
+        if not parse_vtable_context_classes(func.vtable_contexts):
+            continue
+
         vtc = parse_json_safe(func.vtable_contexts)
         if not vtc or not isinstance(vtc, list):
             continue
@@ -318,29 +336,99 @@ def discover_com_vtable_methods(db, all_funcs: list | None = None) -> list[Entry
         for ctx in vtc:
             if not isinstance(ctx, dict):
                 continue
+
+            # Tier 1: authoritative v0.9.16 rtti_vtable metadata (works even on unmangled sub_*)
+            rtti_vt = ctx.get("rtti_vtable") if isinstance(ctx.get("rtti_vtable"), dict) else None
+            if rtti_vt is not None:
+                rtti_classes = parse_vtable_context_classes([{"rtti_vtable": rtti_vt}])
+                if rtti_classes:
+                    rtti_cls = rtti_classes[0]
+                    bases = [b for b in (rtti_vt.get("base_classes") or []) if isinstance(b, str) and b]
+                    all_rtti_types = [rtti_cls, *bases]
+                    is_winrt = any(
+                        "Microsoft::WRL" in t or "Windows::Foundation" in t
+                        or "Windows::Internal" in t or "IInspectable" in t
+                        or "IActivationFactory" in t
+                        for t in all_rtti_types
+                    )
+                    is_com = any(
+                        "IUnknown" in t or "IDispatch" in t or "IClassFactory" in t
+                        or "ATL::CCom" in t or bool(re.search(r"(?:^|::)I[A-Z]\w+", t))
+                        for t in all_rtti_types
+                    )
+                    if is_winrt or is_com:
+                        seen_names.add(name)
+                        etype = EntryPointType.WINRT_METHOD if is_winrt else EntryPointType.COM_METHOD
+                        entry = EntryPoint(
+                            function_name=name,
+                            function_id=func.function_id,
+                            entry_type=etype,
+                            type_label=etype.name,
+                            category="winrt_vtable_method" if is_winrt else "com_vtable_method",
+                            detection_source="vtable_contexts",
+                            signature=func.function_signature_extended or func.function_signature or "",
+                            mangled_name=func.mangled_name or "",
+                        )
+                        bases_desc = ", ".join(bases) if bases else "none"
+                        entry.notes.append(
+                            f"VTable class: {rtti_cls} (bases: {bases_desc}; "
+                            f"offset={rtti_vt.get('subobject_offset', 0)}; "
+                            f"slots={rtti_vt.get('slot_count', 0)}; "
+                            f"source={rtti_vt.get('source', '')})"
+                        )
+                        entry.param_surface = describe_parameter_surface(entry.signature)
+                        results.append(entry)
+                        break
+                    # Authoritative RTTI confirms non-COM vtable (e.g. std::bad_array_new_length)
+                    continue
+
+            # Tier 2: validated reconstructed_classes skeleton
             classes = ctx.get("reconstructed_classes", [])
             if not classes:
                 continue
 
+            matched = False
             for class_str in classes:
                 if not isinstance(class_str, str):
                     continue
+                skel_classes = parse_vtable_context_classes([{"reconstructed_classes": [class_str]}])
+                if not skel_classes:
+                    continue
+                skel_cls = skel_classes[0]
 
-                # Parse vtable class skeleton for method names
-                is_winrt = "Microsoft::WRL" in class_str or "Windows::Foundation" in class_str
-                is_com = ("IUnknown" in class_str or "QueryInterface" in class_str
-                          or "AddRef" in class_str or "Release" in class_str
-                          or re.search(r"\bI[A-Z]\w+\b", class_str))
+                if not name.startswith("sub_"):
+                    if "::" in name:
+                        owner_cls, raw_method = name.rsplit("::", 1)
+                        owner_cls = owner_cls.strip()
+                        method_stem = raw_method.split("`", 1)[0].strip()
+                        has_override_slot = bool(
+                            method_stem
+                            and re.search(rf"\b{re.escape(method_stem)}\s*\(", class_str)
+                        )
+                        if skel_cls != owner_cls and not has_override_slot:
+                            continue
+                    elif name not in class_str:
+                        continue
+
+                is_winrt = (
+                    "Microsoft::WRL" in skel_cls
+                    or "Windows::Foundation" in skel_cls
+                    or "Windows::Internal" in skel_cls
+                    or "GetIids" in class_str
+                    or "GetRuntimeClassName" in class_str
+                )
+                is_com = (
+                    "IUnknown" in skel_cls
+                    or "QueryInterface" in class_str
+                    or "AddRef" in class_str
+                    or "Release" in class_str
+                    or bool(re.search(r"(?:^|::)I[A-Z]\w+", skel_cls))
+                )
 
                 if not is_com and not is_winrt:
                     continue
 
-                # The function itself is referenced by this vtable
-                name = func.function_name
-                if not name or name in seen_names:
-                    continue
                 seen_names.add(name)
-
                 etype = EntryPointType.WINRT_METHOD if is_winrt else EntryPointType.COM_METHOD
                 entry = EntryPoint(
                     function_name=name,
@@ -352,9 +440,13 @@ def discover_com_vtable_methods(db, all_funcs: list | None = None) -> list[Entry
                     signature=func.function_signature_extended or func.function_signature or "",
                     mangled_name=func.mangled_name or "",
                 )
-                entry.notes.append(f"VTable class: {class_str[:120]}")
+                entry.notes.append(f"VTable class: {skel_cls}")
                 entry.param_surface = describe_parameter_surface(entry.signature)
                 results.append(entry)
+                matched = True
+                break
+            if matched:
+                break
 
     return results
 
@@ -1068,7 +1160,8 @@ def discover_all(db_path: str, *, no_cache: bool = False) -> list[EntryPoint]:
     _enrich_existing_with_com_index(deduped, module_name)
     _enrich_existing_with_winrt_index(deduped, module_name)
 
-    cache_result(db_path, "discover_entrypoints", _entrypoints_to_cacheable(deduped))
+    if not no_cache:
+        cache_result(db_path, "discover_entrypoints", _entrypoints_to_cacheable(deduped))
     return deduped
 
 

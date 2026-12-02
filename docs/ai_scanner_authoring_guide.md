@@ -1491,9 +1491,9 @@ in `_common.py` handles writing results.json/summary.json automatically.
 }
 ```
 
-### Script Invocation Guide (`.claude/rules/script-invocation-guide.mdc`)
+### Script Invocation Guide ([`../rules/script-invocation-guide.md`](../rules/script-invocation-guide.md))
 
-Add your scanner's script signatures under a new section header.
+Add your scanner's script signatures under a new section header in `.claude/rules/script-invocation-guide.md` (and synchronize its `.cursor/rules/script-invocation-guide.mdc` twin).
 
 ### Cross-References
 
@@ -1746,7 +1746,7 @@ When adding a new scanner:
 - [ ] Add skill to `.claude/skills/registry.json`
 - [ ] Add agent to `.claude/agents/registry.json`
 - [ ] Add command to `.claude/commands/registry.json`
-- [ ] Add script signatures to `.claude/rules/script-invocation-guide.mdc`
+- [ ] Add script signatures to `.claude/rules/script-invocation-guide.md` (and synchronize `.cursor/rules/script-invocation-guide.mdc`)
 - [ ] Add `_COMMAND_REQUIREMENTS` entry in `helpers/command_validation.py`
 - [ ] Add dispatch function in `helpers/pipeline_executor.py` (see Section 14.1)
 - [ ] Add step to `config/pipelines/full-analysis.yaml`

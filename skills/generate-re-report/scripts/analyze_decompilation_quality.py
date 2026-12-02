@@ -36,6 +36,10 @@ from _common import (
 )
 from helpers.cache import get_cached, cache_result
 from helpers.errors import db_error_handler, emit_error, safe_parse_args
+from helpers.individual_analysis_db.records import (
+    has_real_decompiled,
+    partition_analysis_diagnostics,
+)
 from helpers.json_output import emit_json
 
 
@@ -123,7 +127,7 @@ def analyze_decompilation_quality(
     functions_with_errors: list[dict] = []
 
     for func in all_funcs:
-        decomp = bool(func.decompiled_code and func.decompiled_code.strip())
+        decomp = has_real_decompiled(func.decompiled_code)
         asm = bool(func.assembly_code and func.assembly_code.strip())
 
         if decomp:
@@ -135,40 +139,28 @@ def analyze_decompilation_quality(
         if not decomp and not asm:
             has_neither += 1
 
-        # Parse analysis_errors
-        errors_data = parse_json_safe(func.analysis_errors)
-        func_errors: list[str] = []
-        func_warnings: list[str] = []
-
-        if isinstance(errors_data, list):
-            for item in errors_data:
-                if isinstance(item, str):
-                    if "warning" in item.lower():
-                        func_warnings.append(item)
-                    else:
-                        func_errors.append(item)
-                elif isinstance(item, dict):
-                    msg = item.get("message", item.get("error", str(item)))
-                    severity = item.get("severity", "error")
-                    if severity == "warning":
-                        func_warnings.append(msg)
-                    else:
-                        func_errors.append(msg)
-        elif isinstance(errors_data, dict):
-            for key, val in errors_data.items():
-                if isinstance(val, list):
-                    for v in val:
-                        msg = str(v)
-                        if "warning" in key.lower():
-                            func_warnings.append(msg)
-                        else:
-                            func_errors.append(msg)
-                elif val:
-                    msg = str(val)
-                    if "warning" in key.lower():
-                        func_warnings.append(msg)
-                    else:
-                        func_errors.append(msg)
+        # Partition analysis_errors into hard errors vs benign warnings
+        err_items, warn_items = partition_analysis_diagnostics(func.analysis_errors)
+        func_errors = [
+            (
+                item.get("message")
+                or item.get("error")
+                or item.get("reason")
+                or str(item)
+            )
+            if isinstance(item, dict) else str(item)
+            for item in err_items
+        ]
+        func_warnings = [
+            (
+                item.get("message")
+                or item.get("warning")
+                or item.get("error")
+                or str(item)
+            )
+            if isinstance(item, dict) else str(item)
+            for item in warn_items
+        ]
 
         for err in func_errors:
             error_category_counts[categorize_error(err)] += 1
@@ -227,7 +219,8 @@ def analyze_decompilation_quality(
         "top_functions_with_errors": functions_with_errors[:30],
     }
 
-    cache_result(db_path, "decompilation_quality", result)
+    if not no_cache:
+        cache_result(db_path, "decompilation_quality", result)
     return result
 
 

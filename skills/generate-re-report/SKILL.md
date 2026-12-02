@@ -110,7 +110,7 @@ python .claude/skills/generate-re-report/scripts/analyze_strings.py <db_path> --
 
 ### analyze_decompilation_quality.py -- Decompilation Quality Metrics
 
-Decompilation quality analysis. Scans `analysis_errors` across all functions: success rates, error category breakdown, problematic functions by severity, and confidence tiers (high/medium/low quality decompilation).
+Decompilation quality analysis. Scans `decompiled_code` (via `has_real_decompiled()`) and `analysis_errors` (partitioned via `partition_analysis_diagnostics()` so benign `hexrays_warning` records are separated from hard extraction errors) across all functions: success rates, error/warning category breakdown, problematic functions by severity, and confidence tiers (high/medium/low quality decompilation).
 
 ```bash
 python .claude/skills/generate-re-report/scripts/analyze_decompilation_quality.py <db_path>
@@ -130,19 +130,19 @@ Rich header decode (MSVC compiler version, linker, object file counts), PDB path
 
 ### 3. Binary Structure
 
-DLL characteristics, section permission anomalies (W+X).
+DLL characteristics, Schema v4 `pe_image_base` / `ida_image_base`, 16-entry `data_directories`, full `tls_directory`, `load_config` (`security_cookie`, CFG, XFG), `segments` metadata, and section permission anomalies (W+X).
 
 ### 4. External Interface (Import/Export Analysis)
 
-Imports categorized by capability (file I/O, registry, network, process/thread, crypto, security, COM, RPC, memory, sync, UI, telemetry, etc.). Exports with categories. Delay-loaded imports called out separately. Built-in taxonomy covers ~500 Win32/NT APIs across 15 categories.
+Imports categorized by capability (file I/O, registry, network, process/thread, crypto, security, COM, RPC, memory, sync, UI, telemetry, etc.) via `db.get_imports()` (including Schema v4 delay-load `.didat` `iat_ea` slots). Exports with categories. Delay-loaded imports called out separately. Built-in taxonomy covers ~500 Win32/NT APIs across 15 categories.
 
 ### 5. Internal Architecture
 
-Class hierarchy from mangled names, symbol quality (named vs `sub_XXXX`), class method counts.
+Class hierarchy from mangled names and RTTI/vtable contexts, symbol quality (named vs `sub_XXXX`), application vs library/FLIRT (`FLIRT_LIB`) composition, and class method counts.
 
 ### 6. Complexity Hotspots
 
-Ranked tables: top by loop complexity, by xref count (hub functions), by global state access, by assembly size. Function distribution by size/type/complexity. Functions with analysis errors.
+Ranked tables: top by loop complexity and intra-function `switches`, by xref count (hub functions), by global state access, by assembly size, and `stack_frame` v2 (`has_gs_cookie`, `exception_handlers`) metrics. Function distribution by size/type/complexity. Functions with hard analysis errors (excluding benign `hexrays_warning` notices).
 
 ### 7. String Intelligence
 

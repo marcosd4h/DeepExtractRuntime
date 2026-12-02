@@ -77,6 +77,14 @@ class TestVdelDestructor:
         assert result["class_name"] == "CFoo"
         assert result["role"] == "vdel_destructor"
 
+    def test_vector_deleting_dtor_namespaced(self):
+        result = parse_class_from_mangled("??_ECRegObject@ATL@@UEAAPEAXI@Z")
+        assert result is not None
+        assert result["class_name"] == "CRegObject"
+        assert result["namespaces"] == ["ATL"]
+        assert result["full_qualified_name"] == "ATL::CRegObject"
+        assert result["role"] == "vdel_destructor"
+
 
 class TestVftable:
     def test_simple_vftable(self):

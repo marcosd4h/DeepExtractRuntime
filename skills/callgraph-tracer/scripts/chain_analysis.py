@@ -49,15 +49,30 @@ from _common import (
     search_index,
     validate_function_id,
 )
+from helpers.db_paths import resolve_db_path as _resolve_db_path_for_ws, workspace_root_from_tracking_db
 from helpers.errors import ErrorCode, db_error_handler, emit_error, safe_parse_args
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
 
 
 class ChainAnalyzer:
     """Follow xref chains across module boundaries."""
 
-    def __init__(self, tracking_db: Optional[str] = None):
+    def __init__(
+        self,
+        tracking_db: Optional[str] = None,
+        starting_db: Optional[str] = None,
+    ):
         tracking = tracking_db
+        if not tracking and starting_db:
+            start_parent = Path(starting_db).resolve().parent
+            cand = start_parent / "analyzed_files.db"
+            if cand.exists():
+                tracking = str(cand)
+            elif start_parent.name.lower() == "extracted_dbs":
+                cand_root = start_parent.parent / "analyzed_files.db"
+                if cand_root.exists():
+                    tracking = str(cand_root)
         if not tracking:
             candidate = WORKSPACE_ROOT / "extracted_dbs" / "analyzed_files.db"
             if candidate.exists():
@@ -78,11 +93,14 @@ class ChainAnalyzer:
             with open_analyzed_files_db(self._tracking_db) as db:
                 # analysis_db_path is relative to the tracking DB's directory
                 tracking_dir = db.db_path.parent
+                ws_root = workspace_root_from_tracking_db(db.db_path)
                 records = db.get_complete()
         for r in records:
             if r.file_name and r.analysis_db_path:
                 key = r.file_name.lower()
                 abs_path = tracking_dir / r.analysis_db_path
+                if not abs_path.exists():
+                    abs_path = Path(_resolve_db_path_for_ws(r.analysis_db_path, ws_root))
                 if abs_path.exists():
                     self._module_cache[key] = (str(abs_path), r.file_name)
         self._loaded = True
@@ -224,7 +242,7 @@ class ChainAnalyzer:
         print(f"{indent}DB: {Path(func_data['db_path']).name}")
         print(f"{indent}ID: {func_data['function_id']}")
 
-        if show_code and func_data.get("decompiled_code"):
+        if show_code and has_real_decompiled(func_data.get("decompiled_code")):
             code = func_data["decompiled_code"]
             lines = code.splitlines()
             print(f"\n{indent}--- Decompiled Code ({len(lines)} lines) ---")
@@ -342,7 +360,7 @@ class ChainAnalyzer:
         fname = func_data["function_name"]
         mod = func_data["module_name"]
         sig = func_data.get("function_signature", "")
-        has_code = "code" if func_data.get("decompiled_code") else "no-code"
+        has_code = "code" if has_real_decompiled(func_data.get("decompiled_code")) else "no-code"
         print(f"{indent}{arrow}{fname}  ({mod})  [{has_code}]")
 
         if current_depth >= max_depth:
@@ -459,7 +477,7 @@ class ChainAnalyzer:
         node = {
             "function_name": func_data["function_name"],
             "module_name": func_data["module_name"],
-            "has_code": bool(func_data.get("decompiled_code")),
+            "has_code": has_real_decompiled(func_data.get("decompiled_code")),
             "depth": current_depth,
             "children": [],
         }
@@ -527,7 +545,7 @@ def main() -> None:
         args.function_id = validate_function_id(args.function_id)
 
     db_path = resolve_db_path(args.db_path)
-    analyzer = ChainAnalyzer(tracking_db=args.tracking_db)
+    analyzer = ChainAnalyzer(tracking_db=args.tracking_db, starting_db=db_path)
 
     if not args.function_name and args.function_id is None:
         emit_error("Provide a function name or --id", ErrorCode.INVALID_ARGS)

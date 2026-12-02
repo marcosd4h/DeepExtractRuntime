@@ -284,9 +284,12 @@ def update_exploitability(
 
 def purge_old_findings(older_than_days: int = 30, db_path: Optional[Path] = None) -> int:
     """Delete findings older than the specified number of days. Returns count deleted."""
+    target = Path(db_path) if db_path is not None else _get_db_path()
+    if not target.is_file():
+        return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     try:
-        with _open_db(db_path) as conn:
+        with _open_db(target) as conn:
             cur = conn.execute("DELETE FROM findings WHERE updated_at < ?", (cutoff,))
             conn.commit()
             return cur.rowcount

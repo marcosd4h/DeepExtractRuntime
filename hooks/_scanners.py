@@ -30,7 +30,7 @@ def scan_modules(extracted_code_dir: Path) -> list[dict]:
     for mod in _iter_module_dirs(extracted_code_dir, require_file_info=True):
         file_info_path = mod.path / "file_info.json"
         try:
-            with open(file_info_path, "r", encoding="utf-8") as fh:
+            with open(file_info_path, "r", encoding="utf-8-sig") as fh:
                 info = json.load(fh)
         except (json.JSONDecodeError, OSError):
             continue
@@ -153,13 +153,16 @@ def scan_modules_from_tracking_db(
 
 
 def scan_modules_from_extraction_report(report_path: Path) -> list[dict]:
-    """Last-resort fallback: parse extraction_report.json."""
+    """Last-resort fallback: parse extraction_report.json (handles UTF-8 BOM)."""
     if not report_path.exists():
         return []
     try:
-        with open(report_path, "r", encoding="utf-8") as fh:
+        with open(report_path, "r", encoding="utf-8-sig") as fh:
             report = json.load(fh)
     except (json.JSONDecodeError, OSError):
+        return []
+
+    if not isinstance(report, dict):
         return []
 
     modules: list[dict] = []
@@ -220,15 +223,34 @@ def scan_skills(skills_dir: Path) -> list[str]:
     return skills
 
 
-def scan_workspace_rules(workspace_root: Path) -> list[str]:
-    """List .mdc rule files in .cursor/rules/."""
-    rules_dir = workspace_root / ".cursor" / "rules"
-    if not rules_dir.is_dir():
-        return []
-    return sorted(
-        f.stem for f in rules_dir.iterdir()
-        if f.suffix == ".mdc" and f.is_file()
-    )
+def scan_workspace_rules(
+    workspace_root: Path,
+    agent_dir: Path | None = None,
+) -> list[str]:
+    """List workspace rule stems from ``.cursor/rules/*.mdc`` or ``rules/*.md`` fallback."""
+    cursor_rules_dir = workspace_root / ".cursor" / "rules"
+    if cursor_rules_dir.is_dir():
+        mdc_rules = sorted(
+            f.stem for f in cursor_rules_dir.iterdir()
+            if f.suffix == ".mdc" and f.is_file()
+        )
+        if mdc_rules:
+            return mdc_rules
+
+    fallback_dirs = [workspace_root / ".claude" / "rules"]
+    if agent_dir is not None:
+        fallback_dirs.append(Path(agent_dir) / "rules")
+
+    for rules_dir in fallback_dirs:
+        if rules_dir.is_dir():
+            md_rules = sorted(
+                f.stem for f in rules_dir.iterdir()
+                if f.suffix == ".md" and f.is_file() and f.name.lower() != "readme.md"
+            )
+            if md_rules:
+                return md_rules
+
+    return []
 
 
 def load_registry(registry_path: Path, key: str) -> dict:

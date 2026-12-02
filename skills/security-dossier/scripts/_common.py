@@ -26,17 +26,14 @@ resolve_db_path, resolve_tracking_db = make_db_resolvers(WORKSPACE_ROOT)
 
 from helpers.api_taxonomy import SECURITY_API_CATEGORIES, classify_api_security  # noqa: E402
 from helpers.callgraph import CallGraph  # noqa: E402
+from helpers.individual_analysis_db.records import (  # noqa: E402
+    has_real_decompiled as _records_has_real_decompiled,
+)
 
 
 def has_real_decompiled(code: Optional[str]) -> bool:
     """Check if decompiled_code is real output (not a failure placeholder)."""
-    if not code or not code.strip():
-        return False
-    lower = code.strip().lower()
-    return not (
-        lower.startswith("decompiler not available")
-        or lower.startswith("decompilation failed")
-    )
+    return _records_has_real_decompiled(code)
 
 
 # ---------------------------------------------------------------------------

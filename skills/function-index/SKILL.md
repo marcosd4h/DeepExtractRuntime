@@ -34,22 +34,37 @@ Each module folder under `extracted_code/{module}/` contains:
 ```json
 {
   "<function_name>": {
-    "file": "module_standalone_group_5.cpp",
-    "library": null
+    "address": "0x180009140",
+    "files": ["module_standalone_group_5.cpp"],
+    "asm_files": ["module_standalone_group_3.asm"],
+    "library": null,
+    "is_flirt_lib": false,
+    "function_id": 200,
+    "has_decompiled": true,
+    "has_assembly": true
   },
   "<wil_function>": {
-    "file": "module_standalone_group_1.cpp",
-    "library": "WIL"
+    "address": "0x180001080",
+    "files": ["module_standalone_group_1.cpp"],
+    "asm_files": ["module_standalone_group_1.asm"],
+    "library": "WIL",
+    "is_flirt_lib": false,
+    "function_id": 12,
+    "has_decompiled": true,
+    "has_assembly": true
   }
 }
 ```
 
-| Field       | Description                                                                 |
-| ----------- | --------------------------------------------------------------------------- |
-| `file`      | The `.cpp` filename in the same directory as the index                      |
-| `library`   | Library tag: `WIL`, `STL`, `WRL`, `CRT`, `ETW/TraceLogging`, or `null`     |
+| Field          | Description                                                                 |
+| -------------- | --------------------------------------------------------------------------- |
+| `address`      | Hex start EA (`"0x..."`) on Schema v3/v4 extractions (`null`/absent on v1)  |
+| `files`        | `.cpp` filename(s) in the same directory as the index (`[]` on failed decomp) |
+| `asm_files`    | `.asm` filename(s) when `--generate-asm` is enabled (v0.9.16+)              |
+| `library`      | Library tag: `WIL`, `STL`, `WRL`, `CRT`, `ETW/TraceLogging`, or `null`      |
+| `is_flirt_lib` | `true` when IDA `FUNC_LIB` marks a FLIRT static library routine (v0.9.16+)  |
 
-`library = null` means application code. Non-null tags identify known library/runtime boilerplate.
+`get_library_tag(entry)` returns `entry["library"]` or synthesizes `"FLIRT_LIB"` when `is_flirt_lib` is `true`, so `--app-only` and `is_application_function(entry)` exclude both named-library and FLIRT boilerplate.
 
 For full format details, see [function_index_format_reference.md](../../docs/function_index_format_reference.md).
 
@@ -116,8 +131,9 @@ python .claude/skills/function-index/scripts/index_functions.py appinfo_dll --st
 # Stats for all modules
 python .claude/skills/function-index/scripts/index_functions.py --all --stats
 
-# JSON output
+# JSON output (detached extraction: add --workspace-root <extraction>)
 python .claude/skills/function-index/scripts/index_functions.py appinfo_dll --app-only --json
+python .claude/skills/function-index/scripts/index_functions.py --all --stats --workspace-root <extraction> --json
 ```
 
 ### resolve_function_file.py -- Resolve to Absolute Paths
@@ -263,26 +279,29 @@ Available via `from helpers import ...` or `from helpers.function_index import .
 | `lookup_db_function_id(db, name)` | `int` or `None` | Unique analysis-DB id, or `None` when 0 or >1 matches |
 | `apply_db_function_ids(entries, workspace_root=)` | `None` | Overwrite entry `function_id` from the module DB (does not use entry `db_path`) |
 | `resolve_function_file(name, mod?, workspace_root=)` | `Path` or `None` | Resolve function name to .cpp path |
+| `resolve_asm_file(name, mod?, workspace_root=)` | `Path` or `None` | Resolve function name to .asm path (`asm_files` / `asm_file`) |
+| `get_asm_files(entry)` / `get_address(entry)` | `list[str]` / `str\|None` | Read v0.9.16 `.asm` files and hex start EA |
 | `resolve_module_dir(mod, workspace_root=)` | `Path` or `None` | Module name to extracted_code dir |
 | `list_extracted_modules(workspace_root=)` | `list[str]` | All module folders with function_index.json |
 | `filter_by_library(idx, ...)` | `dict`                                    | Filter by library/app_only/lib_only                |
-| `is_application_function(entry)` | `bool`                                 | True if library tag is null                        |
-| `is_library_function(entry)` | `bool`                                     | True if library tag is set                         |
+| `is_application_function(entry)` | `bool`                                 | True if `get_library_tag(entry)` is `None`         |
+| `is_library_function(entry)` / `is_flirt_lib(entry)` | `bool`             | True if library tag or `is_flirt_lib` is set       |
 | `group_by_file(idx)`        | `dict[str, list[str]]`                      | Group functions by .cpp file                       |
-| `group_by_library(idx)`     | `dict[str\|None, list[str]]`               | Group functions by library tag                     |
-| `compute_stats(idx)`        | `dict`                                      | Total/app/lib counts, breakdown, file count        |
+| `group_by_library(idx)`     | `dict[str\|None, list[str]]`               | Group functions by library tag (including `FLIRT_LIB`) |
+| `compute_stats(idx)`        | `dict`                                      | Total/app/lib/`flirt_lib_count`, breakdown, file count |
 | `function_index_path(mod, workspace_root=)` | `Path` or `None` | Absolute path to function_index.json |
 
-## Library Tags
+## Library Tags (`LIBRARY_TAGS`)
 
 | Tag               | Description                                             | Examples                                              |
 | ----------------- | ------------------------------------------------------- | ----------------------------------------------------- |
-| `null`            | Application code -- the module's own logic              | `AiCheckLUA`, `BatLoop`, `CSyncMLDPU::AppendStatus`  |
+| `null`            | Application code (when `is_flirt_lib` is also `false`)  | `AiCheckLUA`, `BatLoop`, `CSyncMLDPU::AppendStatus`  |
 | `WIL`             | Windows Implementation Library (telemetry, RAII)        | `wil::details::...`, `wistd::...`                     |
 | `STL`             | C++ standard library                                    | `std::vector<>`, `stdext::...`                        |
 | `WRL`             | Windows Runtime C++ Template Library (COM support)      | `Microsoft::WRL::...`                                 |
 | `CRT`             | C/C++ runtime support                                   | `__scrt_*`, `__acrt_*`, `_CRT_*`                      |
 | `ETW/TraceLogging`| TraceLogging and ETW telemetry helpers                  | `_tlgWrite*`, `TraceLoggingCorrelationVector::*`      |
+| `FLIRT_LIB`       | Virtual tag synthesized when `is_flirt_lib == true`     | IDA `FUNC_LIB` static library routines                |
 
 **Tip**: For most analysis tasks, use `--app-only` to skip boilerplate and focus on the module's actual logic.
 
@@ -301,4 +320,4 @@ Available via `from helpers import ...` or `from helpers.function_index import .
 - [function_index_format_reference.md](../../docs/function_index_format_reference.md) -- full format spec
 - [file_info_format_reference.md](../../docs/file_info_format_reference.md) -- file_info.json schema (signatures, imports, exports)
 - [data_format_reference.md](../../docs/data_format_reference.md) -- SQLite DB schema and JSON field formats
-- [code-lifting](../code-lifting/SKILL.md) -- code lifting skill (uses DB helpers)
+- [batch-lift](../batch-lift/SKILL.md) -- batch code lifting skill (uses DB helpers)

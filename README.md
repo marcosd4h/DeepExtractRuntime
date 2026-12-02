@@ -8,9 +8,9 @@ AI coding agents (Cursor, Claude Code, Codex) parse source code repositories eff
 
 DeepExtractIDA addresses the extraction side by running a deterministic pipeline through IDA Pro 9.x and the Hex-Rays decompiler, producing structured SQLite databases with full function records, cross-reference tables, PE metadata, and JSON indexes. The Agent Analysis Runtime addresses the consumption side: it provides deterministic Python scripts that query those databases directly, replacing semantic search with structured tool invocation. The agent invokes a skill script through its shell tool, the script queries the database, and the agent reasons on the structured result. Large payloads (function bodies, callgraph data, scan results) remain on disk in workspace directories; the agent operates on compact summaries and loads full data on demand.
 
-The runtime deploys as a `.claude/` directory alongside the extraction data and operates across Claude Code, Cursor, Codex, and any AI coding environment that supports `CLAUDE.md` or equivalent agent configuration.
+The runtime deploys as a `.claude/` directory alongside the extraction data (or runs from a standalone checkout against a detached extraction root via `--workspace-root` / `--project`) and operates across Claude Code, Cursor, Codex, [oh-my-pi (`omp`)](https://github.com/can1357/oh-my-pi), and any AI coding environment that supports `AGENTS.md` or `CLAUDE.md`.
 
-DeepExtractIDA does not write the runtime bootstrap by default. Headless extraction must pass **`-EnableAI`** so the output directory contains `CLAUDE.md`. Without that flag the extraction data is still produced, but the runtime cannot be installed through the agent bootstrap flow.
+DeepExtractIDA does not write the runtime bootstrap by default. Headless extraction must pass **`-EnableAI`** so the output directory contains `AGENTS.md` / `CLAUDE.md`. Without that flag the extraction data is still produced, and can still be analyzed directly via standalone `--workspace-root` or `deepextract-omp --project <dir>`, though automatic in-chat bootstrap requires the bootstrap file.
 
 > **New here?** Start with the [Onboarding Guide](docs/ONBOARDING.md).
 
@@ -97,44 +97,48 @@ Type `update DeepExtractRuntime` in the agent chat. The agent pulls the latest c
 
 **Bootstrap Templates:**
 
-The bootstrap template lives in [`bootstrap/CLAUDE.md`](bootstrap/CLAUDE.md). This is the file the headless batch extractor writes into each extraction output directory when `-EnableAI` is set.
+The bootstrap templates live in [`bootstrap/AGENTS.md`](bootstrap/AGENTS.md) and [`bootstrap/CLAUDE.md`](bootstrap/CLAUDE.md) (mirrored at repository root as [`AGENTS.md`](AGENTS.md) and [`CLAUDE.md`](CLAUDE.md)).
 
 **Installed Workspace Layout:**
 
 ```text
 <extraction_output_root>/
-  CLAUDE.md                  Bootstrap instructions (written by extractor when -EnableAI)
+  AGENTS.md                  Open agent instructions (written/synced on bootstrap)
+  CLAUDE.md                  Claude Code / Cursor bootstrap instructions (-EnableAI)
   extraction_report.json     Batch extraction provenance and status
   logs/                      Extractor and symbol resolution logs
   idb_cache/                 Optional cached IDA databases
   extracted_code/
     <module>/
-      *.cpp                  Grouped decompiled functions
-      file_info.json         PE metadata and analysis report
-      function_index.json    Function-to-file index with library tags
-      module_profile.json    Pre-computed module fingerprint
+      *.cpp / *.asm          Grouped decompiled C++ and optional assembly files
+      file_info.json         PE metadata, data directories, TLS, and analysis report
+      function_index.json    Function-to-file index with address, asm_files, and library/FLIRT tags
+      module_profile.json    Pre-computed module fingerprint (FLIRT & GS cookie metrics)
       reports/               Generated analysis reports
   extracted_dbs/
-    analyzed_files.db        Tracking database (module index)
-    <module>_<hash>.db       Per-module analysis database (read-only)
+    analyzed_files.db        Tracking database (13-column module index)
+    <module>_<hash>.db       Per-module Schema v4 analysis database (read-only)
   .claude/                    Installed DeepExtractRuntime
+    bin/                     deepextract-omp and deepextract-omp.cmd launchers
     commands/                Slash command definitions
     agents/                  Subagent definitions and entry scripts
     skills/                  Analysis skills with Python scripts
     helpers/                 Shared Python library
     hooks/                   Lifecycle hook scripts
-    rules/                   Behavioral convention rules
+    omp/                     oh-my-pi TypeScript hooks bridge extension
+    rules/                   Behavioral convention rules (.md)
     config/
       defaults.json          Runtime configuration
       assets/                COM, RPC, WinRT, and misc ground-truth data
+      omp/                   oh-my-pi model templates and profiles (general, vr-flow)
       pipelines/             YAML pipeline definitions
     cache/                   Cached analysis outputs
     workspace/               Run directories for multi-step workflows
     tests/                   Test suite
     docs/                    Documentation
-  .cursor/                   Cursor IDE integration (created by bootstrap)
+  .cursor/                   Cursor IDE integration (committed twins / bootstrap copy)
     hooks.json               Copy of .claude/hooks.json
-    rules/                   Copies of .claude/rules/ with .mdc extension
+    rules/                   Mirrored .mdc twins of .claude/rules/*.md
 ```
 
 In this source checkout, the runtime content lives at repository root. When installed, that source tree becomes `.claude/`.
@@ -206,17 +210,22 @@ The following table summarizes the analysis operations the runtime provides on t
 
 ## Extraction Data
 
-The runtime operates on extraction outputs produced by [DeepExtractIDA](https://github.com/marcosd4h/DeepExtractIDA). Headless extraction must include **`-EnableAI`** so the output directory receives `CLAUDE.md` and can host this runtime. Each analyzed binary produces:
+The runtime operates on extraction outputs produced by [DeepExtractIDA](https://github.com/marcosd4h/DeepExtractIDA) (supporting Schema versions `1` through **`4`**, including **v0.9.16**). Headless extraction should include **`-EnableAI`** so the output directory receives `CLAUDE.md` for one-command runtime installation. Each analyzed binary produces:
 
-- **SQLite analysis database** (`extracted_dbs/<module>_<hash>.db`) containing three tables: `file_info` (binary-level metadata, PE headers, security features), `functions` (per-function decompiled code, assembly, cross-references, strings, dangerous APIs, loop analysis, stack frames), and `function_xrefs` (deduplicated caller-callee edges for SQL-based callgraph queries).
+- **SQLite analysis database** (`extracted_dbs/<module>_<hash>.db`, using a 16-hex SHA-256 suffix on v0.9.16+ or 10-hex MD5 on older runs) containing Schema v4 tables:
+  - `file_info` — binary metadata, PE header blob, `pe_image_base` / `ida_image_base`, 16-entry `data_directories`, full `tls_directory`, `load_config` (`security_cookie`, CFG, XFG), imports, exports, and mitigations
+  - `functions` — per-function decompiled C++, EA-prefixed assembly, `0..100`-confidence `inbound_xrefs`/`outbound_xrefs`, `vtable_contexts` (MSVC `rtti_vtable` + C++ skeletons), `stack_frame` v2 (`has_gs_cookie`, `canary_evidence`, `exception_handlers`, `hexrays_lvars`), `loop_analysis` (loops + intra-function `switches`), and partitioned `analysis_errors`
+  - `function_xrefs` — normalized relational caller/callee/data edges for fast SQL graph queries
+  - `imports` (`UNIQUE(module_name, mangled_name, iat_ea)` including delay-load `.didat` `iat_ea` slots) and `globals`
+  - `segments` — self-contained `zlib`-compressed, `0x00`-filled segment blobs (excluding `SEG_ABSSYM`)
 
-- **Grouped C++ source files** (`extracted_code/<module>/*.cpp`) containing decompiled functions organized by class and namespace, sized to fit within LLM context windows.
+- **Grouped C++ and assembly files** (`extracted_code/<module>/*.cpp`, `*.asm`) containing decompiled functions and optional disassembly organized by class and namespace, sized to fit within LLM context windows.
 
-- **JSON metadata**: `function_index.json` (function-to-file mapping with library tags), `module_profile.json` (pre-computed module fingerprint covering scale, library composition, API surface, complexity), and `file_info.json` (PE metadata and analysis report).
+- **JSON metadata**: `function_index.json` (function-to-file mapping with `address`, `asm_files`, `library` tags, and `is_flirt_lib` / `FLIRT_LIB`), `module_profile.json` (pre-computed module fingerprint covering scale, `flirt_lib_count`/`flirt_lib_ratio`, API surface, complexity, and `gs_cookie_coverage_pct`), and `file_info.json` (PE metadata and analysis report).
 
-A typical Windows DLL contains 30 to 60 percent library boilerplate: C++ runtime support, Windows Implementation Library (WIL) helpers, Windows Runtime (WRL) template instantiations, STL internals, and ETW tracing stubs. The runtime filters these functions automatically using the library classification in `function_index.json`, allowing every skill, agent, and command to focus on application-specific logic by default.
+A typical Windows DLL contains 30 to 60 percent library boilerplate: C++ runtime support, Windows Implementation Library (WIL) helpers, Windows Runtime (WRL) template instantiations, STL internals, ETW tracing stubs, and FLIRT-identified static library routines (`is_flirt_lib`). The runtime filters these functions automatically using `function_index.json`, allowing every skill, agent, and command to focus on application-specific logic by default.
 
-All analysis databases are treated as **read-only**. Helper-mediated connections enforce `PRAGMA query_only = ON`.
+All analysis databases are treated as **read-only**. Helper-mediated connections open databases with `?mode=ro` and enforce `PRAGMA query_only = ON`, while converting signed SQLite two's-complement 64-bit addresses cleanly to unsigned 64-bit EAs (`to_unsigned_ea`).
 
 See the [DeepExtractIDA README](https://github.com/marcosd4h/DeepExtractIDA) for full extraction capabilities and database schema details.
 
@@ -408,6 +417,7 @@ The library covers the following functional areas:
 - **Workspace and session:** `workspace`, `workspace_bootstrap`, `workspace_validation`, `session_utils`, `module_discovery`
 - **Validation:** `validation` (DB schema and integrity checks), `command_validation` (command argument preflight)
 - **Security analysis:** `sddl_parser` (SDDL ACE parsing with deny-before-allow evaluation)
+- **Oh My Pi (`omp`) integration:** `deepextract_omp` (cross-platform launcher and `.omp/` discovery linker), `omp_rpc_client` (JSON-RPC v2 client and 13-tool `HostToolDispatcher`), `omp_claude_hooks_bridge` (`hooks.json` lifecycle bridge), `omp_grind_live_proof_pad` (grind scratchpad verifier)
 
 **Standalone CLI scripts** (not importable, run directly): `unified_search.py`, `health_check.py`, `pipeline_cli.py`, `qa_runner.py`, `cleanup_workspace.py`, `select_audit_callees.py`, `select_backward_traces.py`, `json_extract.py`, `ipc_index_inspect.py`.
 
@@ -519,6 +529,39 @@ See [docs/pipeline_guide.md](docs/pipeline_guide.md) for YAML schema, step mappi
 
 ---
 
+## Oh My Pi (`omp`) & Headless RPC Integration
+
+In addition to Claude Code, Cursor, and Codex, DeepExtractRuntime supports [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) for interactive TUI sessions, single-shot print runs, and supervised JSON-RPC v2 automation against both `.claude/` overlay workspaces and standalone detached extraction directories:
+
+```bash
+# Interactive or print-mode launch (POSIX / macOS / Linux)
+export OPENROUTER_API_KEY="sk-or-v1-..."
+python .claude/bin/deepextract-omp --project <extraction_root> -- \
+  --model openrouter/z-ai/glm-5.3-flash \
+  --config .claude/config/omp/profiles/general.yml \
+  -p "Run /triage adhsvc.dll"
+
+# Windows CMD / PowerShell launcher
+.\.claude\bin\deepextract-omp.cmd --project <extraction_root> -- `
+  --model openrouter/deepseek/deepseek-v4.1-flash `
+  --config .claude/config/omp/profiles/vr-flow.yml `
+  -p "Run /scan adhsvc.dll"
+
+# Headless JSON-RPC v2 with all 13 read-only DeepExtract host tools registered
+python .claude/helpers/omp_rpc_client.py \
+  --process-cwd <extraction_root> \
+  --workspace-root <extraction_root> \
+  --host-tools \
+  prompt --message "/triage adhsvc.dll" --wait-settled -- \
+  omp --mode rpc --cwd <extraction_root> --approval-mode yolo \
+  --model openrouter/z-ai/glm-5.3-flash \
+  --config .claude/config/omp/profiles/general.yml
+```
+
+See [docs/omp.md](docs/omp.md), [docs/omp_rpc_integration.md](docs/omp_rpc_integration.md), [docs/omp_host_tools.md](docs/omp_host_tools.md), and [docs/omp_external_agent_runbook.md](docs/omp_external_agent_runbook.md) for complete setup and protocol details.
+
+---
+
 ## Data Layout
 
 The installed workspace consists of two layers: extractor-managed root artifacts produced by DeepExtractIDA, and the runtime-managed overlay installed at `.claude/`.
@@ -583,7 +626,7 @@ See [docs/testing_guide.md](docs/testing_guide.md) for the full test documentati
 - **Runtime dependency:** `pyyaml>=6.0`
 - **Optional test dependencies:** `pytest>=7.0`, `pytest-timeout>=2.0`
 - **Optional development dependencies:** `ruff>=0.4`, `mypy>=1.10`
-- **Supported AI environments:** Claude Code, Cursor, Codex, and any environment that supports `CLAUDE.md` or equivalent agent configuration
+- **Supported AI environments:** Claude Code, Cursor, Codex, [oh-my-pi (`omp`)](https://github.com/can1357/oh-my-pi), and any environment that supports `AGENTS.md` or `CLAUDE.md`
 - **License:** MIT
 
 ---
@@ -605,6 +648,11 @@ See [docs/testing_guide.md](docs/testing_guide.md) for the full test documentati
 | [Skill Authoring Guide](docs/skill_authoring_guide.md)                     | How to create or extend skills                        |
 | [AI Scanner Authoring Guide](docs/ai_scanner_authoring_guide.md)           | How to create AI vulnerability scanners               |
 | [Pipeline Guide](docs/pipeline_guide.md)                                   | Headless batch execution and YAML pipelines           |
+| [Oh My Pi (`omp`) Guide](docs/omp.md)                                      | `deepextract-omp` launcher, `.omp/` links, and hooks bridge |
+| [OMP External Agent Runbook](docs/omp_external_agent_runbook.md)           | Driving DeepExtract workflows headlessly through `omp` |
+| [OMP RPC Integration](docs/omp_rpc_integration.md)                         | JSON-RPC v2 wire protocol and model profiles          |
+| [OMP Host Tools](docs/omp_host_tools.md)                                   | 13 read-only DeepExtract tools over `host_tool_call`  |
+| [OMP Complete Reference](docs/omp_complete_reference.md)                   | Combined single-file `omp` operational reference      |
 | [Cache Conventions](docs/cache_conventions.md)                             | Cache location, TTL, invalidation policy              |
 | [Performance Guide](docs/performance_guide.md)                             | Optimization strategies for large modules             |
 | [VR Workflow Overview](docs/vr_workflow_overview.md)                       | Vulnerability research workflow and methodology       |

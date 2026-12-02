@@ -42,18 +42,47 @@ from _common import (
     resolve_guid_name,
 )
 
-from helpers import open_individual_analysis_db
+from helpers import load_function_index_for_db, open_individual_analysis_db
 from helpers.errors import db_error_handler, safe_parse_args
+from helpers.function_index.index import get_library_tag, is_library_function
+from helpers.individual_analysis_db.records import (
+    has_real_decompiled,
+    is_vtable_slot_function,
+    parse_vtable_context_classes,
+)
 from helpers.json_output import emit_json
+from decode_wrl_templates import decode_wrl_module
 
 
-def map_interfaces(db_path: str, class_filter: str = "") -> dict:
+def _extract_rtti_com_interfaces(rtti_vt: dict[str, Any], class_name: str) -> list[str]:
+    """Extract COM/WinRT interface names from a v0.9.16 ``rtti_vtable`` base class list."""
+    bases = [b for b in (rtti_vt.get("base_classes") or []) if isinstance(b, str) and b]
+    ifaces: list[str] = []
+    for base in bases:
+        short = base.split("::")[-1]
+        if (
+            base in ("IUnknown", "IInspectable", "IDispatch", "IClassFactory", "IMarshal", "IActivationFactory")
+            or (short.startswith("I") and len(short) > 1 and short[1].isupper())
+            or "Windows::" in base
+        ):
+            if base not in ifaces:
+                ifaces.append(base)
+    if not ifaces and (
+        "Microsoft::WRL" in class_name
+        or "ATL::CCom" in class_name
+        or (class_name.split("::")[-1].startswith("I") and len(class_name.split("::")[-1]) > 1 and class_name.split("::")[-1][1].isupper())
+    ):
+        ifaces.append("IUnknown")
+    return ifaces
+
+
+def map_interfaces(db_path: str, class_filter: str = "", *, app_only: bool = False) -> dict:
     """Build a comprehensive class-to-interface mapping for a module.
 
     Merges evidence from:
-    1. WRL template parameters (RuntimeClassImpl encodes interface list)
+    1. WRL template parameters (RuntimeClassImpl / ActivationFactory encode interface lists)
     2. QI/AddRef/Release implementations (class membership)
-    3. VTable contexts (method slot analysis)
+    3. VTable contexts and v0.9.16 rtti_vtable (method slot + base class analysis)
     4. Mangled name patterns (class::method relationships)
     5. Decompiled code (GUID comparisons in QI implementations)
 
@@ -64,6 +93,9 @@ def map_interfaces(db_path: str, class_filter: str = "") -> dict:
             file_info = db.get_file_info()
             module_name = file_info.file_name if file_info else "(unknown)"
             all_functions = db.get_all_functions()
+            guard_eas = db.get_cfg_guard_target_eas()
+
+    function_index = load_function_index_for_db(db_path)
 
     classes: dict[str, COMClassInfo] = {}
 
@@ -72,45 +104,42 @@ def map_interfaces(db_path: str, class_filter: str = "") -> dict:
             classes[name] = COMClassInfo(class_name=name)
         return classes[name]
 
-    # --- Pass 1: WRL template analysis (highest confidence) ---
-    for func in all_functions:
-        fname = func.function_name or ""
-        fid = func.function_id
+    # --- Pass 1: WRL template analysis (RuntimeClass*, *ActivationFactory) ---
+    wrl_decoded = decode_wrl_module(db_path, app_only=app_only)
+    for wrl_cls in wrl_decoded.get("wrl_classes", []):
+        cls_name = wrl_cls["class_name"]
+        if class_filter and class_filter.lower() not in cls_name.lower():
+            continue
 
-        if "RuntimeClassImpl<" in fname or "RuntimeClass<" in fname:
-            info = decode_wrl_runtime_class(fname, func.mangled_name or "")
-            if not info:
-                continue
+        cls = _get_class(cls_name)
+        cls.runtime_class_flags = wrl_cls["runtime_class_flags"]
+        cls.supports_weak_ref = wrl_cls["weak_reference_support"]
+        cls.has_ftm = wrl_cls["has_ftm_base"]
 
-            cls_name = info.class_name
-            if class_filter and class_filter.lower() not in cls_name.lower():
-                continue
+        for iface in wrl_cls.get("interfaces", []):
+            if iface not in cls.interfaces:
+                cls.interfaces.append(iface)
+            cls.evidence.setdefault(iface, [])
+            if "wrl_template" not in cls.evidence[iface]:
+                cls.evidence[iface].append("wrl_template")
 
-            cls = _get_class(cls_name)
-            cls.runtime_class_flags = info.runtime_class_flags
-            cls.supports_weak_ref = info.weak_reference_support
-            cls.has_ftm = info.has_ftm_base
-
-            for iface in info.interfaces:
-                if iface not in cls.interfaces:
-                    cls.interfaces.append(iface)
-                cls.evidence.setdefault(iface, [])
-                if "wrl_template" not in cls.evidence[iface]:
-                    cls.evidence[iface].append("wrl_template")
-
-            # FtmBase implies IMarshal
-            if info.has_ftm_base:
-                if "IMarshal" not in cls.interfaces:
-                    cls.interfaces.append("IMarshal")
-                cls.evidence.setdefault("IMarshal", [])
-                if "ftm_base" not in cls.evidence["IMarshal"]:
-                    cls.evidence["IMarshal"].append("ftm_base")
+        if wrl_cls.get("has_ftm_base"):
+            if "IMarshal" not in cls.interfaces:
+                cls.interfaces.append("IMarshal")
+            cls.evidence.setdefault("IMarshal", [])
+            if "ftm_base" not in cls.evidence["IMarshal"]:
+                cls.evidence["IMarshal"].append("ftm_base")
 
     # --- Pass 2: QI/AddRef/Release and mangled name analysis ---
     for func in all_functions:
         fname = func.function_name or ""
         mangled = func.mangled_name or ""
         fid = func.function_id
+
+        if app_only and function_index is not None:
+            idx_entry = function_index.get(fname) or function_index.get(mangled)
+            if idx_entry is not None and is_library_function(idx_entry) and get_library_tag(idx_entry) != "WRL":
+                continue
 
         if not mangled:
             continue
@@ -130,7 +159,6 @@ def map_interfaces(db_path: str, class_filter: str = "") -> dict:
             if method_type == "QueryInterface":
                 if fid not in cls.qi_function_ids:
                     cls.qi_function_ids.append(fid)
-                # Ensure IUnknown is in interface list
                 if "IUnknown" not in cls.interfaces:
                     cls.interfaces.append("IUnknown")
                 cls.evidence.setdefault("IUnknown", [])
@@ -147,15 +175,23 @@ def map_interfaces(db_path: str, class_filter: str = "") -> dict:
                 if fid not in cls.release_function_ids:
                     cls.release_function_ids.append(fid)
         else:
-            # Regular method -- track for class membership
             if parsed["role"] in ("method", "constructor", "destructor", "vdel_destructor"):
                 cls = _get_class(cls_name)
                 if fid not in cls.other_method_ids:
                     cls.other_method_ids.append(fid)
 
-    # --- Pass 3: VTable context analysis ---
+    # --- Pass 3: VTable context + v0.9.16 rtti_vtable analysis ---
     seen_skeletons: set[str] = set()
     for func in all_functions:
+        fname = func.function_name or ""
+        mangled = func.mangled_name or ""
+        fid = func.function_id
+
+        if app_only and function_index is not None:
+            idx_entry = function_index.get(fname) or function_index.get(mangled)
+            if idx_entry is not None and is_library_function(idx_entry) and get_library_tag(idx_entry) != "WRL":
+                continue
+
         vtable_ctx = parse_json_safe(func.vtable_contexts)
         if not vtable_ctx or not isinstance(vtable_ctx, list):
             continue
@@ -163,21 +199,48 @@ def map_interfaces(db_path: str, class_filter: str = "") -> dict:
         for entry in vtable_ctx:
             if not isinstance(entry, dict):
                 continue
+
+            rtti_vt = entry.get("rtti_vtable") if isinstance(entry.get("rtti_vtable"), dict) else None
+            if rtti_vt is not None:
+                for rtti_cls in parse_vtable_context_classes([{"rtti_vtable": rtti_vt}]):
+                    if class_filter and class_filter.lower() not in rtti_cls.lower():
+                        continue
+                    rtti_ifaces = _extract_rtti_com_interfaces(rtti_vt, rtti_cls)
+                    if rtti_ifaces:
+                        cls = _get_class(rtti_cls)
+                        for iface in rtti_ifaces:
+                            if iface not in cls.interfaces:
+                                cls.interfaces.append(iface)
+                            cls.evidence.setdefault(iface, [])
+                            if "rtti_vtable" not in cls.evidence[iface]:
+                                cls.evidence[iface].append("rtti_vtable")
+                        if (
+                            fname.startswith("sub_")
+                            and is_vtable_slot_function(func, guard_target_eas=guard_eas)
+                            and fid not in cls.other_method_ids
+                        ):
+                            cls.other_method_ids.append(fid)
+
             for skeleton in entry.get("reconstructed_classes", []):
                 if not isinstance(skeleton, str) or skeleton in seen_skeletons:
                     continue
+                skel_classes = parse_vtable_context_classes([{"reconstructed_classes": [skeleton]}])
+                if not skel_classes:
+                    continue
                 seen_skeletons.add(skeleton)
 
-                methods = parse_vtable_methods(skeleton)
+                raw_methods = parse_vtable_methods(skeleton)
+                methods = [
+                    {**m, "slot": idx, "offset_hex": f"0x{idx * 8:02X}"}
+                    for idx, m in enumerate(
+                        m for m in raw_methods
+                        if "`RTTI Complete Object Locator'" not in m.get("raw_signature", "")
+                    )
+                ]
                 if not methods:
                     continue
 
-                # Extract class name from skeleton first
-                class_match = re.search(r'class\s+(?:[\w]+\s+)?([\w:]+(?:<[^>]+>)?)', skeleton)
-                vtable_class = class_match.group(1) if class_match else None
-                if not vtable_class:
-                    continue
-
+                vtable_class = skel_classes[0]
                 com_info = classify_vtable_as_com(methods, class_name=vtable_class)
                 if not com_info["is_com"]:
                     continue
@@ -186,7 +249,6 @@ def map_interfaces(db_path: str, class_filter: str = "") -> dict:
                     continue
 
                 cls = _get_class(vtable_class)
-                # Record vtable methods
                 start = com_info["custom_method_start_slot"]
                 custom = [m for m in methods if m["slot"] >= start]
                 for m in custom:
@@ -238,7 +300,8 @@ def _scan_qi_for_interfaces(func, cls: COMClassInfo) -> None:
 
     Detects interface IIDs from inline GUID constants and IsEqualGUID calls.
     """
-    code = func.decompiled_code or ""
+    raw_code = func.decompiled_code or ""
+    code = raw_code if has_real_decompiled(raw_code) else ""
     if not code:
         return
 
@@ -352,11 +415,13 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     parser.add_argument("--class", dest="class_filter", default="",
                         help="Filter to classes matching this name pattern")
+    parser.add_argument("--app-only", action="store_true",
+                        help="Exclude non-application library boilerplate functions")
     args = safe_parse_args(parser)
 
     db_path = resolve_db_path(args.db_path)
     with db_error_handler(db_path, "class-interface mapping"):
-        data = map_interfaces(db_path, class_filter=args.class_filter)
+        data = map_interfaces(db_path, class_filter=args.class_filter, app_only=args.app_only)
 
     if args.json:
         emit_json(data)

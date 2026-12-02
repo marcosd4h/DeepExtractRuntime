@@ -95,6 +95,47 @@ def load_all_profiles(
     return profiles
 
 
+def _profile_matches_db(
+    profile: dict[str, Any],
+    derived_name: str,
+    db_path: Path,
+) -> bool:
+    """Verify that a sibling ``module_profile.json`` belongs to *db_path*'s module."""
+    from .db_paths import normalize_module_name
+
+    ident = profile.get("identity")
+    if not isinstance(ident, dict):
+        return False
+
+    profile_keys = {
+        normalize_module_name(v)
+        for v in (ident.get("module_name"), ident.get("file_name"))
+        if isinstance(v, str) and v.strip()
+    }
+    profile_keys.discard("")
+    if not profile_keys:
+        return False
+
+    if (
+        normalize_module_name(derived_name) in profile_keys
+        or normalize_module_name(db_path.stem) in profile_keys
+    ):
+        return True
+
+    try:
+        if db_path.is_file() and db_path.stat().st_size > 0:
+            from .individual_analysis_db import open_individual_analysis_db
+
+            with open_individual_analysis_db(db_path) as db:
+                fi = db.get_file_info()
+                if fi and fi.file_name and normalize_module_name(fi.file_name) in profile_keys:
+                    return True
+    except Exception:
+        pass
+
+    return False
+
+
 def load_profile_for_db(db_path: Path) -> dict[str, Any] | None:
     """Resolve a module profile from an analysis DB path.
 
@@ -105,7 +146,9 @@ def load_profile_for_db(db_path: Path) -> dict[str, Any] | None:
     When *db_path* lives in an ``extracted_dbs/`` folder, the sibling
     ``extracted_code/`` of that workspace is searched first so a detached
     extraction (not next to the runtime checkout) still resolves.  Falls
-    back to the auto-detected workspace root.
+    back to the auto-detected workspace root, and finally to an
+    identity-verified ``Path(db_path).parent / "module_profile.json"``
+    (written by DeepExtractIDA when ``--generate-cpp`` is disabled).
 
     Args:
         db_path: Path to an analysis ``.db`` file in ``extracted_dbs/``.
@@ -145,6 +188,12 @@ def load_profile_for_db(db_path: Path) -> dict[str, Any] | None:
             if profile is not None:
                 return profile
 
+    sibling_profile = db_path.parent / PROFILE_FILENAME
+    if sibling_profile.is_file():
+        profile = load_module_profile(db_path.parent)
+        if profile is not None and _profile_matches_db(profile, derived_name, db_path):
+            return profile
+
     if last_missing is not None and not any(p.is_dir() for p in code_dirs):
         log_warning(
             f"extracted_code directory not found: {last_missing}",
@@ -163,6 +212,33 @@ def load_profile_for_db(db_path: Path) -> dict[str, Any] | None:
 def get_noise_ratio(profile: dict[str, Any]) -> float:
     """Return the library noise ratio (0.0 to 1.0) from a profile."""
     return profile.get("library_profile", {}).get("noise_ratio", 0.0)
+
+
+def get_flirt_lib_count(profile: dict[str, Any]) -> int:
+    """Return the IDA FLIRT/FUNC_LIB function count from ``library_profile``."""
+    val = profile.get("library_profile", {}).get("flirt_lib_count", 0)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return 0
+    return int(val)
+
+
+def get_flirt_lib_ratio(profile: dict[str, Any]) -> float:
+    """Return the IDA FLIRT/FUNC_LIB function ratio (0.0 to 1.0) from ``library_profile``."""
+    val = profile.get("library_profile", {}).get("flirt_lib_ratio", 0.0)
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return 0.0
+    return float(val)
+
+
+def get_gs_cookie_coverage(profile: dict[str, Any]) -> float | None:
+    """Return structural GS cookie coverage percentage (0.0-100.0), or None if absent."""
+    val = profile.get("security_posture", {}).get("gs_cookie_coverage_pct")
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(val)
+    except (TypeError, ValueError):
+        return None
 
 
 def get_technology_flags(profile: dict[str, Any]) -> dict[str, bool]:

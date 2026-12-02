@@ -35,6 +35,8 @@ class AnalyzedFileRecord:
     analysis_flags: Optional[str]
     analysis_start_timestamp: Optional[str]
     analysis_completion_timestamp: Optional[str]
+    run_id: Optional[str] = None
+    failed_attempts: Optional[int] = None
 
     @property
     def parsed_analysis_flags(self) -> Optional[dict[str, Any]]:
@@ -72,6 +74,7 @@ class AnalyzedFilesDB:
     def __init__(self, db_path: Optional[str | Path] = None) -> None:
         self._db_path = self._resolve_db_path(db_path)
         self._conn: Optional[sqlite3.Connection] = None
+        self._columns: Optional[set[str]] = None
 
     def __enter__(self) -> "AnalyzedFilesDB":
         self._ensure_open()
@@ -95,9 +98,19 @@ class AnalyzedFilesDB:
         return self._db_path
 
     def close(self) -> None:
+        self._columns = None
         if self._conn is not None:
             self._conn.close()
             self._conn = None
+
+    def _get_columns(self) -> set[str]:
+        if self._columns is not None:
+            return self._columns
+        self._ensure_open()
+        assert self._conn is not None
+        rows = self._conn.execute(f"PRAGMA table_info({ANALYZED_FILES_TABLE})").fetchall()
+        self._columns = {row[1] for row in rows}
+        return self._columns
 
     def get_all(self, limit: Optional[int] = None, offset: Optional[int] = None) -> list[AnalyzedFileRecord]:
         query = f"SELECT * FROM {ANALYZED_FILES_TABLE}"
@@ -172,6 +185,9 @@ class AnalyzedFilesDB:
     def get_analyzing(self) -> list[AnalyzedFileRecord]:
         return self.get_by_status("ANALYZING")
 
+    def get_failed(self) -> list[AnalyzedFileRecord]:
+        return self.get_by_status("FAILED")
+
     def search(
         self,
         status: Optional[str] = None,
@@ -220,12 +236,24 @@ class AnalyzedFilesDB:
             "analysis_start_timestamp",
             "analysis_completion_timestamp",
         }
+        actual_cols = self._get_columns()
+        for opt_col in ("run_id", "failed_attempts"):
+            if opt_col in actual_cols:
+                allowed.add(opt_col)
         invalid = [name for name in filters if name not in allowed]
         if invalid:
             raise ValueError(f"Invalid filter columns: {', '.join(sorted(invalid))}")
-        clauses = " AND ".join(f"{name} = ?" for name in filters)
+        clause_parts: list[str] = []
+        params: list[Any] = []
+        for name, val in filters.items():
+            if val is None:
+                clause_parts.append(f"{name} IS NULL")
+            else:
+                clause_parts.append(f"{name} = ?")
+                params.append(val)
+        clauses = " AND ".join(clause_parts)
         query = f"SELECT * FROM {ANALYZED_FILES_TABLE} WHERE {clauses}"
-        return self._fetch_all(query, list(filters.values()))
+        return self._fetch_all(query, params)
 
     def get_cross_module_xrefs(
         self,
@@ -378,6 +406,8 @@ class AnalyzedFilesDB:
 
     @staticmethod
     def _row_to_record(row: sqlite3.Row) -> AnalyzedFileRecord:
+        cols = set(row.keys())
+        raw_attempts = row["failed_attempts"] if "failed_attempts" in cols else None
         return AnalyzedFileRecord(
             file_path=row["file_path"],
             base_dir=row["base_dir"],
@@ -390,6 +420,8 @@ class AnalyzedFilesDB:
             analysis_flags=row["analysis_flags"],
             analysis_start_timestamp=row["analysis_start_timestamp"],
             analysis_completion_timestamp=row["analysis_completion_timestamp"],
+            run_id=row["run_id"] if "run_id" in cols else None,
+            failed_attempts=int(raw_attempts) if raw_attempts is not None else None,
         )
 
     @staticmethod

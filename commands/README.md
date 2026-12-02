@@ -526,7 +526,7 @@ artifacts, not committed source files. The stop hook
 (`grind-until-done.py`) resolves the session ID from environment variables or
 stdin metadata, checks for unchecked items, and re-invokes the agent
 automatically, bounded by `loop_limit: 10` in root-level `hooks.json`. See
-`.claude/rules/grind-loop-protocol.mdc` for the full protocol.
+the [grind-loop-protocol](../rules/grind-loop-protocol.md) rule for the full protocol.
 
 ### Recommended Workflow
 
@@ -649,6 +649,7 @@ No two commands are redundant -- each occupies a distinct point on the depth/bre
   lift-class.md             # /lift-class
   full-report.md            # /full-report
   compare-modules.md        # /compare-modules
+  compare-scans.md          # /compare-scans
   explain.md                # /explain
   search.md                 # /search
   reconstruct-types.md      # /reconstruct-types

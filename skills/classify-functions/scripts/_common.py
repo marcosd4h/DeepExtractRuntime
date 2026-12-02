@@ -23,6 +23,8 @@ resolve_db_path, resolve_tracking_db = make_db_resolvers(WORKSPACE_ROOT)
 
 from helpers import emit_error, parse_json_safe  # noqa: E402
 from helpers.api_taxonomy import API_TAXONOMY, classify_api  # noqa: E402
+from helpers.function_index.index import get_library_tag  # noqa: E402
+from helpers.individual_analysis_db.records import has_real_decompiled  # noqa: E402
 
 NAME_RULES: list = []
 
@@ -122,6 +124,7 @@ _LIBRARY_TAG_CATEGORY: dict[str, str] = {
     "WIL": "telemetry",
     "ETW/TraceLogging": "telemetry",
     "CRT": "compiler_generated",
+    "FLIRT_LIB": "compiler_generated",
     "WRL": "com_ole",
     "STL": "utility",
 }
@@ -149,7 +152,7 @@ def classify_function(func, function_index: Optional[dict] = None) -> Classifica
     signals: dict[str, list[str]] = defaultdict(list)
 
     fname = func.function_name or ""
-    decompiled_from_db = bool(func.decompiled_code and func.decompiled_code.strip())
+    decompiled_from_db = has_real_decompiled(func.decompiled_code)
 
     # --- 0. Function index library tag (applied after dangerous API check) ---
     _library_tag: Optional[str] = None
@@ -157,8 +160,8 @@ def classify_function(func, function_index: Optional[dict] = None) -> Classifica
     if function_index is not None:
         mangled = func.mangled_name or ""
         _index_entry = function_index.get(fname) or function_index.get(mangled)
-        if _index_entry and _index_entry.get("library"):
-            _library_tag = _index_entry["library"]
+        if _index_entry:
+            _library_tag = get_library_tag(_index_entry)
 
     if _index_entry and "has_decompiled" in _index_entry:
         has_decompiled = bool(_index_entry.get("has_decompiled"))

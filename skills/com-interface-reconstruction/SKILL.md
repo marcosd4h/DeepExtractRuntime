@@ -29,8 +29,8 @@ Individual analysis DBs in `extracted_dbs/` provide per-function data:
 
 | Field                                  | COM Relevance                                                              |
 | -------------------------------------- | -------------------------------------------------------------------------- |
-| `mangled_name`                         | Full C++ type info: WRL templates, interface names, class names            |
-| `vtable_contexts`                      | Reconstructed class skeletons with virtual method slots                    |
+| `mangled_name`                         | Full C++ type info: WRL templates (`RuntimeClass*`, `ActivationFactory*`), interface names, class names |
+| `vtable_contexts`                      | MSVC RTTI vtable metadata (`rtti_vtable`) + ISO C++ / MSVC ABI-validated class skeletons (`parse_vtable_context_classes`) |
 | `function_name` / `function_signature` | Demangled names showing COM patterns                                       |
 | `outbound_xrefs`                       | VTable call info (`is_vtable_call`, `vtable_info`), CoCreateInstance calls |
 | `simple_outbound_xrefs`                | Simplified callee info for API usage detection                             |
@@ -172,10 +172,11 @@ python .claude/skills/com-interface-reconstruction/scripts/decode_wrl_templates.
 
 WRL templates encode rich type info in mangled names:
 
-- `RuntimeClassImpl<Flags, ...Interfaces>` -- reveals which interfaces a class implements
+- `RuntimeClassImpl<Flags, ...Interfaces>` / `RuntimeClass<Flags, ...Interfaces>` -- reveals which interfaces a class implements
+- `ActivationFactory<...Interfaces>` / `AgileActivationFactory<...Interfaces>` / `Details::ActivationFactory<...>` -- reveals WinRT/COM factory-exposed interfaces
 - `ComPtr<IFoo>` -- reveals interface usage at call sites
 - `FtmBase` -- indicates free-threaded marshalling support
-- `RuntimeClassFlags<N>` -- 1=WinRt, 2=ClassicCom, 3=WinRtClassicComMix
+- `RuntimeClassFlags<N>` -- 1=WinRt, 2=ClassicCom, 3=WinRtClassicComMix, 13=ActivationFactory
 
 **Step 4**: Map Interfaces to Classes
 

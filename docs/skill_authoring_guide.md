@@ -1479,7 +1479,7 @@ For each unchecked item:
 When all items are checked, set Status to DONE.
 ```
 
-Key techniques: scratchpad-driven iteration, bounded retries (up to 10 re-invocations), per-item status tracking. See the [Grind Loop Protocol](../../.cursor/rules/grind-loop-protocol.mdc) for scratchpad format.
+Key techniques: scratchpad-driven iteration, bounded retries (up to 10 re-invocations), per-item status tracking. See the [Grind Loop Protocol](../rules/grind-loop-protocol.md) (mirrored at `.cursor/rules/grind-loop-protocol.mdc`) for scratchpad format.
 
 ### Pattern 3: Context-Aware Tool Selection
 
@@ -1718,7 +1718,7 @@ The **first progress line** should include scope statistics so the user can veri
 
 - Use `find_module_db.py --list` to verify available databases.
 - Check that the `extracted_dbs/` directory exists in the workspace root.
-- If only `extracted_code/` exists (JSON-only mode), fall back to `function_index.json` -- see the [Missing Dependency Handling](../../.cursor/rules/missing-dependency-handling.mdc) rule.
+- If only `extracted_code/` exists (JSON-only mode), fall back to `function_index.json` -- see the [Missing Dependency Handling](../rules/missing-dependency-handling.md) rule (mirrored at `.cursor/rules/missing-dependency-handling.mdc`).
 
 ### JSON Output Invalid or Missing
 

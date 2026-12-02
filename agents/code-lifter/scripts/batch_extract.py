@@ -63,6 +63,8 @@ from _common import (
 )
 from helpers import db_error_handler, emit_error, get_workspace_args, load_function_index_for_db, resolve_function, resolve_module_dir, validate_function_id
 from helpers.errors import ErrorCode, safe_parse_args
+from helpers.function_index.index import is_library_function
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
 
 
@@ -239,7 +241,7 @@ def list_classes(db_path: str, skip_library: bool = False) -> dict:
     function_index = load_function_index_for_db(db_path)
     library_names: set[str] = set()
     if skip_library and function_index:
-        library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+        library_names = {k for k, v in function_index.items() if is_library_function(v)}
 
     class_counter: Counter[str] = Counter()
     for func in all_funcs:
@@ -333,7 +335,8 @@ def _scan_shared_structs(
         data = func_data.get(fid)
         if not data or not data.get("has_decompiled"):
             continue
-        code = data.get("decompiled_code", "")
+        raw_code = data.get("decompiled_code", "")
+        code = raw_code if has_real_decompiled(raw_code) else ""
         if not code:
             continue
 
@@ -393,7 +396,8 @@ def _build_summary(func_data: dict[int, dict], dep_order: list[int]) -> dict:
     total_asm_lines = 0
     for fid in dep_order:
         data = func_data.get(fid, {})
-        code = data.get("decompiled_code", "")
+        raw_code = data.get("decompiled_code", "")
+        code = raw_code if has_real_decompiled(raw_code) else ""
         asm = data.get("assembly_code", "")
         total_code_lines += len(code.splitlines()) if code else 0
         total_asm_lines += len(asm.splitlines()) if asm else 0
@@ -451,7 +455,8 @@ def print_text_summary(result: dict) -> None:
         has_asm = "asm" if func.get("has_assembly") else "no-asm"
         role = func.get("role", "")
         role_str = f"  [{role}]" if role else ""
-        code_lines = len(func.get("decompiled_code", "").splitlines()) if func.get("decompiled_code") else 0
+        raw_code = func.get("decompiled_code", "")
+        code_lines = len(raw_code.splitlines()) if has_real_decompiled(raw_code) else 0
         asm_lines = len(func.get("assembly_code", "").splitlines()) if func.get("assembly_code") else 0
         print(f"  {i:>3}. [{has_code:>7}] [{has_asm:>6}] {name}{role_str}  ({code_lines}L code, {asm_lines}L asm)")
 

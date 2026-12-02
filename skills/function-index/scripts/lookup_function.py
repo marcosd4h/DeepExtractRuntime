@@ -51,6 +51,13 @@ from _common import (
     resolve_module_dir,
 )
 from helpers.errors import ErrorCode, emit_error, safe_parse_args
+from helpers.function_index.index import (
+    get_address as _entry_address,
+    get_asm_files as _entry_asm_files,
+    get_library_tag,
+    get_primary_asm_file as _entry_primary_asm_file,
+    is_flirt_lib as _entry_is_flirt_lib,
+)
 from helpers.json_output import emit_json, emit_json_list
 
 
@@ -68,11 +75,36 @@ def lookup_exact(
     workspace_root: str | None = None,
 ) -> list[dict]:
     """Find exact function name matches."""
-    return lookup_function_lib(
+    results = lookup_function_lib(
         function_name,
         module_name=module_name,
         workspace_root=workspace_root,
     )
+    for r in results:
+        if all(k in r for k in ("is_flirt_lib", "address", "asm_file", "asm_file_path")):
+            continue
+        mod = r.get("module")
+        if not mod:
+            continue
+        idx = load_function_index(mod, workspace_root=workspace_root, warn_on_missing=False)
+        entry = idx.get(r.get("function_name", function_name)) if idx else None
+        if entry is None:
+            continue
+        mod_dir = resolve_module_dir(mod, workspace_root)
+        asm_files = _entry_asm_files(entry)
+        primary_asm = _entry_primary_asm_file(entry)
+        asm_file_path = (
+            (str(mod_dir / primary_asm) if mod_dir else primary_asm)
+            if primary_asm is not None else None
+        )
+        r.setdefault("asm_files", asm_files)
+        r.setdefault("asm_file", primary_asm)
+        r.setdefault("asm_file_path", asm_file_path)
+        r.setdefault("address", _entry_address(entry))
+        r.setdefault("is_flirt_lib", _entry_is_flirt_lib(entry))
+        if r.get("library") is None:
+            r["library"] = get_library_tag(entry)
+    return results
 
 
 def search_functions(
@@ -119,13 +151,24 @@ def search_functions(
                 file_path = None
             else:
                 file_path = str(mod_dir / primary) if mod_dir else primary
+            asm_files = _entry_asm_files(entry)
+            primary_asm = _entry_primary_asm_file(entry)
+            asm_file_path = (
+                (str(mod_dir / primary_asm) if mod_dir else primary_asm)
+                if primary_asm is not None else None
+            )
             results.append({
                 "function_name": func_name,
                 "module": mod,
                 "files": entry_files,
                 "file": primary,
                 "file_path": file_path,
-                "library": entry.get("library"),
+                "asm_files": asm_files,
+                "asm_file": primary_asm,
+                "asm_file_path": asm_file_path,
+                "address": _entry_address(entry),
+                "is_flirt_lib": _entry_is_flirt_lib(entry),
+                "library": get_library_tag(entry),
                 "function_id": None,
                 "has_decompiled": has_decompiled(entry),
                 "has_assembly": has_assembly(entry),
@@ -156,12 +199,15 @@ def print_results(results: list[dict], as_json: bool = False) -> None:
     for mod, funcs in sorted(by_module.items()):
         print(f"\n--- {mod} ({len(funcs)} match{'es' if len(funcs) != 1 else ''}) ---\n")
         for f in sorted(funcs, key=lambda x: x["function_name"]):
-            lib_tag = f"  [{f['library']}]" if f["library"] else ""
+            lib_val = get_library_tag(f)
+            lib_tag = f"  [{lib_val}]" if lib_val else ""
             function_id = f["function_id"] if f["function_id"] is not None else "?"
             decomp = "decompiled" if f["has_decompiled"] else "no-decompiled"
             assembly = "asm" if f["has_assembly"] else "no-asm"
-            file_display = f["file"] or "(no decompiled output)"
-            print(f"  {f['function_name']}{lib_tag}  [id={function_id}; {decomp}; {assembly}]")
+            addr = f.get("address")
+            addr_part = f"; addr={addr}" if addr else ""
+            file_display = f["file"] or f.get("asm_file") or "(no decompiled output)"
+            print(f"  {f['function_name']}{lib_tag}  [id={function_id}; {decomp}; {assembly}{addr_part}]")
             print(f"    -> {file_display}")
 
     total = len(results)
@@ -227,7 +273,7 @@ def main() -> None:
             )
         if args.library:
             result["functions"] = [
-                f for f in result["functions"] if f.get("library") == args.library
+                f for f in result["functions"] if get_library_tag(f) == args.library
             ]
             result["resolved"] = len(result["functions"])
         emit_json(result)

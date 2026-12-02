@@ -58,6 +58,7 @@ from _common import (
     load_function_index,
 )
 from helpers.errors import ErrorCode, emit_error, safe_parse_args
+from helpers.function_index.index import get_library_tag
 from helpers.json_output import emit_json
 
 
@@ -92,7 +93,7 @@ def print_function_list(
             return
         print(f"\n--- {module_name} / {file_filter} ({len(matching)} functions) ---\n")
         for name in sorted(matching.keys()):
-            lib = matching[name].get("library")
+            lib = get_library_tag(matching[name])
             tag = f"  [{lib}]" if lib else ""
             print(f"  {name}{tag}")
         return
@@ -104,7 +105,7 @@ def print_function_list(
             file_display = fname if fname is not None else "(no file)"
             print(f"\n--- {file_display} ({len(funcs)} functions) ---")
             for fn in funcs:
-                lib = index[fn].get("library")
+                lib = get_library_tag(index[fn])
                 tag = f"  [{lib}]" if lib else ""
                 decomp = "decompiled" if has_decompiled(index[fn]) else "no-decompiled"
                 assembly = "asm" if has_assembly(index[fn]) else "no-asm"
@@ -115,7 +116,7 @@ def print_function_list(
     # Default: sorted list
     for name in sorted(index.keys()):
         entry = index[name]
-        lib = entry.get("library")
+        lib = get_library_tag(entry)
         tag = f"  [{lib}]" if lib else ""
         file_display = get_primary_file(entry) or "(no file)"
         decomp = "decompiled" if has_decompiled(entry) else "no-decompiled"
@@ -133,7 +134,7 @@ def main() -> None:
     parser.add_argument("--all", action="store_true", help="Process all extracted modules")
     parser.add_argument("--app-only", action="store_true", help="Only application code (library=null)")
     parser.add_argument("--lib-only", action="store_true", help="Only library/boilerplate code")
-    parser.add_argument("--library", help="Filter by library tag (WIL, STL, WRL, CRT, ETW/TraceLogging)")
+    parser.add_argument("--library", help="Filter by library tag (WIL, STL, WRL, CRT, ETW/TraceLogging, FLIRT_LIB)")
     parser.add_argument(
         "--decompiled-only",
         action="store_true",
@@ -147,6 +148,11 @@ def main() -> None:
     parser.add_argument("--by-file", action="store_true", help="Group output by .cpp file")
     parser.add_argument("--file", dest="file_filter", help="Show only functions in a specific .cpp file")
     parser.add_argument("--stats", action="store_true", help="Show statistics only")
+    parser.add_argument(
+        "--workspace-root",
+        dest="workspace_root",
+        help="Extraction root containing extracted_code/ and extracted_dbs/",
+    )
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     args = safe_parse_args(parser)
 
@@ -154,15 +160,22 @@ def main() -> None:
         emit_error("Provide a module name or use --all", ErrorCode.INVALID_ARGS)
 
     if args.all:
-        modules = list_extracted_modules()
+        modules = list_extracted_modules(args.workspace_root)
         if not modules:
-            print("No extracted modules found.")
+            if args.json:
+                emit_json({
+                    "module_count": 0,
+                    "total_functions": 0,
+                    "modules": {},
+                })
+            else:
+                print("No extracted modules found.")
             return
 
         if args.stats:
             all_stats = {}
             for mod in modules:
-                index = load_function_index(mod)
+                index = load_function_index(mod, workspace_root=args.workspace_root)
                 if index:
                     stats = compute_stats(index)
                     if args.json:
@@ -174,11 +187,11 @@ def main() -> None:
                 emit_json(all_stats)
             else:
                 # Summary totals
-                total = sum(
-                    compute_stats(load_function_index(m))["total_functions"]
-                    for m in modules
-                    if load_function_index(m)
-                )
+                total = 0
+                for m in modules:
+                    idx_m = load_function_index(m, workspace_root=args.workspace_root)
+                    if idx_m:
+                        total += compute_stats(idx_m)["total_functions"]
                 print(f"\n{'=' * 60}")
                 print(f"  TOTAL: {total} functions across {len(modules)} modules")
                 print(f"{'=' * 60}")
@@ -186,9 +199,9 @@ def main() -> None:
 
         # List all functions across all modules
         if args.json:
-            all_filtered: dict[str, list] = {}
+            all_filtered: dict[str, dict] = {}
             for mod in modules:
-                index = load_function_index(mod)
+                index = load_function_index(mod, workspace_root=args.workspace_root)
                 if index is None:
                     continue
                 filtered = filter_by_library(
@@ -208,7 +221,7 @@ def main() -> None:
             return
 
         for mod in modules:
-            index = load_function_index(mod)
+            index = load_function_index(mod, workspace_root=args.workspace_root)
             if index is None:
                 continue
             filtered = filter_by_library(
@@ -232,9 +245,9 @@ def main() -> None:
         return
 
     # Single module
-    index = load_function_index(args.module)
+    index = load_function_index(args.module, workspace_root=args.workspace_root)
     if index is None:
-        available = list_extracted_modules()
+        available = list_extracted_modules(args.workspace_root)
         msg = f"Module '{args.module}' not found or has no function_index.json."
         if available:
             msg += f" Available modules: {', '.join(available)}"

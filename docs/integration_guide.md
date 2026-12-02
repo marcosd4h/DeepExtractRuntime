@@ -26,7 +26,11 @@ The examples below assume a workspace shaped like this:
 ```
 
 The tracking DB normally lives at `extracted_dbs/analyzed_files.db`. The helper
-layer also supports a root-level `analyzed_files.db` fallback.
+layer also supports a root-level `analyzed_files.db` fallback, as well as
+**standalone detached extraction directories** via `--workspace-root <dir>` on
+name-resolution CLIs (`find_module_db.py`, `index_functions.py`,
+`lookup_function.py`, `resolve_function_file.py`, `query_function.py`,
+`unified_search.py --all`, `omp_rpc_client.py`).
 
 ---
 
@@ -63,7 +67,7 @@ Internally, the helper layer:
 2. Checks `extracted_dbs/analyzed_files.db` first
 3. Falls back to a root-level `analyzed_files.db` if needed
 4. Resolves `appinfo.dll` to a concrete DB path such as
-   `extracted_dbs/appinfo_dll_f2bbf324a1.db`
+   `extracted_dbs/adhsvc_dll_0e0a775480dde550.db` (16-hex SHA-256 suffix on v0.9.16+ or 10-hex MD5 on older extractions)
 
 ### 4. Workspace Setup
 
@@ -263,4 +267,4 @@ raise ScriptError(msg, code)
 Entry-point scripts emit structured errors for the host; library code raises
 `ScriptError`; non-fatal conditions become warnings.
 
-See [architecture.md](architecture.md) for the full installed-workspace model.
+See [architecture.md](architecture.md) for the full installed-workspace model, and [omp_rpc_integration.md](omp_rpc_integration.md) / [omp_host_tools.md](omp_host_tools.md) for driving these same workflows over `omp --mode rpc` with 13 read-only host tools.

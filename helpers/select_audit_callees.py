@@ -53,6 +53,7 @@ from helpers.json_output import emit_json
 from helpers.progress import status_message
 from helpers.workspace import load_json_with_envelope as _load_json_file
 from helpers import open_individual_analysis_db
+from helpers.individual_analysis_db.records import has_real_decompiled
 
 
 def _extract_callee_name(entry: str) -> str:
@@ -74,8 +75,7 @@ def _check_decompiled_exists(db_path: str, callee_names: list[str]) -> dict[str,
                 ).fetchall()
                 if rows:
                     for row in rows:
-                        code = row[1] or ""
-                        if code.strip() and not code.strip().lower().startswith("decompil"):
+                        if has_real_decompiled(row[1]):
                             result[name] = row[0]
                             break
                     else:

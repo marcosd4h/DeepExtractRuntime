@@ -51,6 +51,7 @@ from helpers.db_paths import (  # noqa: E402
     resolve_module_db_auto as _resolve_module_db_auto,
     resolve_tracking_db_auto as resolve_tracking_db,
 )
+from helpers.individual_analysis_db.records import has_real_decompiled  # noqa: E402
 
 _AGENT_BASE = AgentBase(default_timeout=300)
 
@@ -290,12 +291,7 @@ def create_initial_state(
 
 def has_valid_decompiled_code(func) -> bool:
     """Check if a function record has usable decompiled code."""
-    code = func.decompiled_code
-    if not code or not code.strip():
-        return False
-    if "Decompiler not available" in code or "Decompilation failed" in code:
-        return False
-    return True
+    return has_real_decompiled(func.decompiled_code)
 
 
 def func_to_lift_record(func, module_name: str = "") -> dict:

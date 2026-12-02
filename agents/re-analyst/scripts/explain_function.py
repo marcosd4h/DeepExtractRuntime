@@ -62,7 +62,11 @@ from _common import (  # noqa: E402
     resolve_function,
 )
 from helpers.errors import ErrorCode, db_error_handler, emit_error, log_warning, safe_parse_args  # noqa: E402
-from helpers.function_index import is_library_function  # noqa: E402
+from helpers.function_index.index import get_library_tag, is_library_function  # noqa: E402
+from helpers.individual_analysis_db.records import (  # noqa: E402
+    has_real_decompiled,
+    parse_vtable_context_classes,
+)
 from helpers.json_output import emit_json  # noqa: E402
 from helpers.script_runner import get_workspace_args  # noqa: E402
 from helpers.cross_module_graph import ModuleResolver  # noqa: E402
@@ -139,9 +143,9 @@ def _is_boilerplate(fname: str, function_index: Optional[dict]) -> bool:
     if function_index:
         entry = function_index.get(fname)
         if entry is not None:
-            tag = entry.get("library")
-            if tag is None:
+            if not is_library_function(entry):
                 return False
+            tag = get_library_tag(entry)
             if tag == "WIL":
                 return any(fname.startswith(p) for p in _WIL_INFRASTRUCTURE_PREFIXES)
             return True
@@ -153,7 +157,7 @@ def _fetch_internal_callee(
 ) -> Optional[dict]:
     """Fetch an internal callee's decompiled code + outbound xrefs."""
     func = db.get_function_by_id(fid)
-    if not func or not func.decompiled_code:
+    if not func or not has_real_decompiled(func.decompiled_code):
         return None
     return {
         "function_name": fname,
@@ -184,7 +188,7 @@ def _fetch_external_callee(
                 results = edb.get_function_by_name(fname)
                 if results:
                     func = results[0]
-            if func and func.decompiled_code:
+            if func and has_real_decompiled(func.decompiled_code):
                 return {
                     "function_name": fname,
                     "function_id": func.function_id,
@@ -335,8 +339,14 @@ def explain_function(
     classification = None
     if classify_func:
         try:
-            result = classify_func(func)
+            result = classify_func(func, function_index=function_index)
             classification = result.to_dict()
+        except TypeError:
+            try:
+                result = classify_func(func)
+                classification = result.to_dict()
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -422,6 +432,31 @@ def explain_function(
                     is_export = True
                     break
 
+    switches = (
+        loops.get("switches", [])
+        if isinstance(loops, dict) and isinstance(loops.get("switches"), list)
+        else []
+    )
+    stack_frame_data: dict[str, Any] = {}
+    if isinstance(stack, dict) and stack:
+        stack_frame_data = {
+            "semantics_version": stack.get("semantics_version"),
+            "local_vars_size": stack.get("local_vars_size"),
+            "args_size": stack.get("args_size"),
+            "stack_args_size": stack.get("stack_args_size"),
+            "saved_regs_size": stack.get("saved_regs_size"),
+            "frame_pointer_present": stack.get("frame_pointer_present"),
+            "has_gs_cookie": stack.get("has_gs_cookie"),
+            "canary_evidence": stack.get("canary_evidence"),
+            "calling_convention": stack.get("calling_convention"),
+            "arg_count": stack.get("arg_count"),
+            "arg_details": stack.get("arg_details", []),
+            "has_eh_metadata": stack.get("has_eh_metadata", stack.get("exception_handler")),
+            "exception_handlers": stack.get("exception_handlers", []),
+            "hexrays_lvars": stack.get("hexrays_lvars", []),
+            "type_provenance": stack.get("type_provenance"),
+        }
+
     # Build output structure
     data = {
         "module_context": module_context,
@@ -436,7 +471,7 @@ def explain_function(
         },
         "classification": classification,
         "code": {
-            "decompiled": func.decompiled_code,
+            "decompiled": func.decompiled_code if has_real_decompiled(func.decompiled_code) else None,
             "assembly": func.assembly_code if include_assembly else "(omitted -- use --no-assembly to exclude)",
         },
         "call_chain": {
@@ -461,10 +496,19 @@ def explain_function(
         "complexity": {
             "loop_count": loops.get("loop_count", 0) if isinstance(loops, dict) else 0,
             "loops": loops.get("loops", []) if isinstance(loops, dict) else [],
+            "switch_count": len(switches),
+            "switches": switches,
             "local_vars_size": stack.get("local_vars_size") if isinstance(stack, dict) else None,
+        },
+        "stack_frame": stack_frame_data,
+        "loop_analysis": {
+            "loop_count": loops.get("loop_count", 0) if isinstance(loops, dict) else 0,
+            "loops": loops.get("loops", []) if isinstance(loops, dict) else [],
+            "switches": switches,
         },
         "global_accesses": globals_acc[:20] if isinstance(globals_acc, list) else [],
         "vtable_contexts": vtable_ctx[:5] if isinstance(vtable_ctx, list) else [],
+        "vtable_classes": parse_vtable_context_classes(func.vtable_contexts),
         "callee_details": callee_details,
     }
 
@@ -539,13 +583,25 @@ def _print_text_explain(data: dict, include_assembly: bool) -> None:
             name = api["api"] if isinstance(api, dict) else api
             print(f"  !! {name}")
 
-    # Complexity
+    # Complexity & Stack Frame v2
+    sf = data.get("stack_frame") or {}
     print(f"\n{'=' * 60}")
-    print(f"  COMPLEXITY")
+    print(f"  COMPLEXITY & STACK FRAME")
     print(f"{'=' * 60}")
     print(f"  Loops:         {complexity['loop_count']}")
+    if complexity.get("switch_count"):
+        print(f"  Switches:      {complexity['switch_count']}")
     if complexity.get("local_vars_size") is not None:
         print(f"  Stack frame:   {complexity['local_vars_size']} bytes local vars")
+    if sf.get("has_gs_cookie") is not None:
+        ev = f" ({sf['canary_evidence']})" if sf.get("canary_evidence") else ""
+        print(f"  GS Cookie:     {'yes' if sf['has_gs_cookie'] else 'no'}{ev}")
+    if sf.get("calling_convention") is not None:
+        print(f"  Calling Conv:  {sf['calling_convention']}")
+    if sf.get("hexrays_lvars"):
+        print(f"  Hex-Rays LVars:{len(sf['hexrays_lvars']):>4}")
+    if sf.get("exception_handlers"):
+        print(f"  EH Regions:    {len(sf['exception_handlers'])}")
 
     # Call chain
     print(f"\n{'=' * 60}")
@@ -619,6 +675,13 @@ def _print_text_explain(data: dict, include_assembly: bool) -> None:
         print(f"{'=' * 60}")
         for vt in data["vtable_contexts"]:
             if isinstance(vt, dict):
+                rtti_vt = vt.get("rtti_vtable")
+                if isinstance(rtti_vt, dict) and rtti_vt.get("class_name"):
+                    bases = ", ".join(rtti_vt.get("base_classes") or []) or "none"
+                    print(
+                        f"    RTTI: {rtti_vt['class_name']} "
+                        f"(slots={rtti_vt.get('slot_count', 0)}, bases={bases})"
+                    )
                 classes = vt.get("reconstructed_classes", [])
                 for cls_str in classes[:3]:
                     # Truncate long class skeletons
@@ -628,7 +691,7 @@ def _print_text_explain(data: dict, include_assembly: bool) -> None:
 
     # Decompiled code
     code = data["code"]["decompiled"]
-    if code and code.strip():
+    if has_real_decompiled(code):
         lines = code.splitlines()
         print(f"\n{'=' * 60}")
         print(f"  DECOMPILED CODE ({len(lines)} lines)")

@@ -305,8 +305,21 @@ class TestNeighbors:
         func = _make_function_record(
             function_id=1, function_name="DoStuff",
             vtable_contexts=json.dumps([
-                {"reconstructed_classes": ["CMyClass::VtableSlot0"]},
+                {
+                    "reconstructed_classes": [
+                        "class CMyClass {\npublic:\n    virtual void VtableSlot0();\n};"
+                    ]
+                },
             ]),
         )
         dossier = _build(func)
         assert "CMyClass" in dossier["neighboring_context"]["vtable_classes"]
+
+        non_skeleton_func = _make_function_record(
+            function_id=2, function_name="NotAVtable",
+            vtable_contexts=json.dumps([
+                {"reconstructed_classes": ["CMyClass::VtableSlot0", "class CMyClass { int x; };"]},
+            ]),
+        )
+        non_skeleton_dossier = _build(non_skeleton_func)
+        assert non_skeleton_dossier["neighboring_context"]["vtable_classes"] == []

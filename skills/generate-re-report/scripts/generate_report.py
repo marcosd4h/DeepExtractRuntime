@@ -36,6 +36,7 @@ from _common import (
     truncate_string,
 )
 from helpers.errors import ErrorCode, db_error_handler, emit_error, safe_parse_args
+from helpers.function_index.index import is_library_function
 from helpers.progress import status_message
 from helpers.json_output import emit_json
 
@@ -186,9 +187,56 @@ def _section_provenance(fi) -> str:
     return "\n".join(lines)
 
 
-def _section_security(fi) -> str:
+def _summarize_segments(segments: list | None) -> dict:
+    seg_items = []
+    for s in (segments or []):
+        if isinstance(s, dict):
+            seg_items.append({
+                k: v for k, v in s.items()
+                if k != "data_blob" and not isinstance(v, (bytes, bytearray))
+            })
+    return {
+        "segment_count": len(seg_items),
+        "total_virtual_size": sum(
+            (s.get("virtual_size") or 0)
+            for s in seg_items
+            if isinstance(s.get("virtual_size"), int)
+        ),
+        "segments": seg_items,
+    }
+
+
+def _summarize_load_config(lc_raw) -> dict:
+    if not isinstance(lc_raw, dict):
+        return {}
+    return {
+        "present": bool(lc_raw.get("present")),
+        "size": lc_raw.get("size"),
+        "security_cookie": lc_raw.get("security_cookie"),
+        "guard_cf_check_function": lc_raw.get("guard_cf_check_function"),
+        "guard_cf_dispatch": lc_raw.get("guard_cf_dispatch"),
+        "guard_flags": lc_raw.get("guard_flags"),
+        "guard_xfg_check_function": lc_raw.get("guard_xfg_check_function"),
+        "guard_xfg_dispatch": lc_raw.get("guard_xfg_dispatch"),
+        "guard_xfg_table_dispatch": lc_raw.get("guard_xfg_table_dispatch"),
+        "se_handler_table": lc_raw.get("se_handler_table"),
+        "se_handler_count": lc_raw.get("se_handler_count"),
+    }
+
+
+def _section_security(fi, segments: list | None = None) -> str:
     """Section 3: Binary Structure."""
     lines = ["## 3. Binary Structure\n"]
+
+    pe_base = getattr(fi, "pe_image_base", None)
+    ida_base = getattr(fi, "ida_image_base", None)
+    if pe_base is not None or ida_base is not None:
+        lines.append("### Image Bases\n")
+        if pe_base is not None:
+            lines.append(f"- PE Image Base: `0x{pe_base:X}`")
+        if ida_base is not None:
+            lines.append(f"- IDA Image Base: `0x{ida_base:X}`")
+        lines.append("")
 
     # DLL Characteristics
     dll_chars = parse_json_safe(fi.dll_characteristics)
@@ -200,6 +248,56 @@ def _section_security(fi) -> str:
         raw = dll_chars.get("raw_value")
         if raw:
             lines.append(f"  \nRaw value: `{raw}`")
+        lines.append("")
+
+    # Load Config (GS cookie, CFG, XFG)
+    lc = _summarize_load_config(parse_json_safe(getattr(fi, "load_config", None)))
+    if lc.get("present"):
+        lines.append("### Load Configuration (CFG / XFG / Security Cookie)\n")
+        if lc.get("security_cookie"):
+            lines.append(f"- Security cookie: `{lc['security_cookie']}`")
+        if lc.get("guard_cf_check_function") or lc.get("guard_cf_dispatch"):
+            lines.append(
+                f"- Control Flow Guard: check=`{lc.get('guard_cf_check_function')}`, "
+                f"dispatch=`{lc.get('guard_cf_dispatch')}`, flags=`{lc.get('guard_flags')}`"
+            )
+        if any(lc.get(k) for k in ("guard_xfg_check_function", "guard_xfg_dispatch", "guard_xfg_table_dispatch")):
+            lines.append(
+                f"- Extended Flow Guard (XFG): check=`{lc.get('guard_xfg_check_function')}`, "
+                f"dispatch=`{lc.get('guard_xfg_dispatch')}`, table=`{lc.get('guard_xfg_table_dispatch')}`"
+            )
+        lines.append("")
+
+    # Data Directories & TLS Directory
+    dd = parse_json_safe(getattr(fi, "data_directories", None))
+    if isinstance(dd, dict):
+        dirs = [
+            d for d in (dd.get("directories") or [])
+            if isinstance(d, dict) and (d.get("rva") or d.get("size"))
+        ]
+        if dirs:
+            lines.append(f"### Active PE Data Directories ({len(dirs)})\n")
+            for d in dirs:
+                lines.append(f"- `{d.get('name', '?')}`: RVA=`0x{int(d.get('rva', 0)):X}`, size={d.get('size', 0)}")
+            lines.append("")
+
+    tls_dir = parse_json_safe(getattr(fi, "tls_directory", None))
+    if isinstance(tls_dir, dict) and tls_dir.get("present"):
+        lines.append("### TLS Directory\n")
+        lines.append(f"- Callbacks EA: `{tls_dir.get('address_of_callbacks_ea')}`")
+        lines.append(f"- Index EA: `{tls_dir.get('address_of_index_ea')}`")
+        lines.append("")
+
+    seg_summary = _summarize_segments(segments)
+    if seg_summary["segment_count"] > 0:
+        lines.append(
+            f"### IDA Segments ({seg_summary['segment_count']} segments, "
+            f"{seg_summary['total_virtual_size']:,} virtual bytes)\n"
+        )
+        for s in seg_summary["segments"][:20]:
+            sname = s.get("name", "?")
+            vsize = s.get("virtual_size", 0)
+            lines.append(f"- `{sname}`: {vsize:,} bytes")
         lines.append("")
 
     # Section permissions
@@ -241,7 +339,7 @@ def _section_architecture(db_path: str, func_count: int) -> str:
     function_index = load_index_for_db(db_path)
     library_names: set[str] = set()
     if function_index:
-        library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+        library_names = {k for k, v in function_index.items() if is_library_function(v)}
 
     # Class hierarchy from function names (excluding library boilerplate)
     classes: dict[str, list[str]] = defaultdict(list)
@@ -312,8 +410,9 @@ def _section_anomalies(fi, db_path: str, complexity_result: dict) -> str:
     if with_errors:
         lines.append(f"### Analysis Errors ({len(with_errors)} functions)\n")
         for e in with_errors[:10]:
+            ename = e.get("function_name", e.get("name", "?"))
             errors_str = "; ".join(str(err)[:60] for err in e["errors"][:2])
-            lines.append(f"- `{e['name']}`: {errors_str}")
+            lines.append(f"- `{ename}`: {errors_str}")
         if len(with_errors) > 10:
             lines.append(f"- _... and {len(with_errors) - 10} more_")
         lines.append("")
@@ -325,7 +424,8 @@ def _section_anomalies(fi, db_path: str, complexity_result: dict) -> str:
         lines.append(f"### Unusually Large Functions ({len(huge_funcs)})\n")
         lines.append("Functions with >500 assembly instructions:\n")
         for f in huge_funcs[:10]:
-            lines.append(f"- `{f['name']}`: {f['instruction_count']} instructions")
+            fname = f.get("function_name", f.get("name", "?"))
+            lines.append(f"- `{fname}`: {f['instruction_count']} instructions")
         lines.append("")
 
     # Functions with many global writers
@@ -334,7 +434,8 @@ def _section_anomalies(fi, db_path: str, complexity_result: dict) -> str:
     if heavy_writers:
         lines.append(f"### Heavy Global State Writers ({len(heavy_writers)})\n")
         for g in heavy_writers[:10]:
-            lines.append(f"- `{g['name']}`: {g['writes']} writes, {g['reads']} reads")
+            gname = g.get("function_name", g.get("name", "?"))
+            lines.append(f"- `{gname}`: {g['writes']} writes, {g['reads']} reads")
         lines.append("")
 
     if not (tls or with_errors or huge_funcs or heavy_writers):
@@ -413,7 +514,8 @@ def _section_recommendations(import_result: dict, complexity_result: dict,
         lines.append("### Entry Points by Coverage\n")
         lines.append("These exports/entries reach the most internal functions:\n")
         for e in entry_reach[:5]:
-            lines.append(f"- `{e['name']}`: reaches {e['reachable_count']} functions ({e['reachable_pct']})")
+            ename = e.get("function_name", e.get("name", "?"))
+            lines.append(f"- `{ename}`: reaches {e['reachable_count']} functions ({e['reachable_pct']})")
         lines.append("")
 
     # Functions needing assembly verification
@@ -422,7 +524,8 @@ def _section_recommendations(import_result: dict, complexity_result: dict,
         lines.append("### Functions Needing Assembly Verification\n")
         lines.append("These functions have analysis errors; manual assembly review is recommended:\n")
         for e in with_errors[:5]:
-            lines.append(f"- `{e['name']}`")
+            ename = e.get("function_name", e.get("name", "?"))
+            lines.append(f"- `{ename}`")
         lines.append("")
 
     return "\n".join(lines)
@@ -452,6 +555,7 @@ def generate_report(db_path: str, top_n: int = 10, summary_mode: bool = False,
         with open_analysis_db(db_path) as db:
             fi = db.get_file_info()
             func_count = db.count_functions()
+            segments = db.get_segments() if hasattr(db, "get_segments") else []
 
     if not fi:
         return "# Error\n\nNo file_info found in database."
@@ -476,7 +580,7 @@ def generate_report(db_path: str, top_n: int = 10, summary_mode: bool = False,
         sections.append(_section_provenance(fi))
 
     # Section 3: Binary Structure
-    sections.append(_section_security(fi))
+    sections.append(_section_security(fi, segments=segments))
 
     # Section 4: External Interface
     sections.append("## 4. External Interface (Import/Export Analysis)\n")
@@ -523,6 +627,7 @@ def generate_report_json(db_path: str, *, no_cache: bool = False) -> dict:
         with open_analysis_db(db_path) as db:
             fi = db.get_file_info()
             func_count = db.count_functions()
+            segments = db.get_segments() if hasattr(db, "get_segments") else []
 
     if not fi:
         emit_error("No file_info found in database", ErrorCode.NO_DATA)
@@ -532,12 +637,19 @@ def generate_report_json(db_path: str, *, no_cache: bool = False) -> dict:
     complexity_result = analyze_complexity(db_path, no_cache=no_cache)
     topology_result = analyze_topology(db_path, no_cache=no_cache)
     string_result = analyze_strings(db_path, no_cache=no_cache)
+    lc_parsed = parse_json_safe(getattr(fi, "load_config", None))
 
     return {
         "module": fi.file_name,
         "db_path": resolved,
         "generated_at": datetime.now().isoformat(),
         "function_count": func_count,
+        "pe_image_base": getattr(fi, "pe_image_base", None),
+        "ida_image_base": getattr(fi, "ida_image_base", None),
+        "data_directories": parse_json_safe(getattr(fi, "data_directories", None)),
+        "tls_directory": parse_json_safe(getattr(fi, "tls_directory", None)),
+        "load_config": _summarize_load_config(lc_parsed),
+        "segments": _summarize_segments(segments),
         "basic_info": {
             "file_name": fi.file_name,
             "file_description": fi.file_description,
@@ -547,9 +659,13 @@ def generate_report_json(db_path: str, *, no_cache: bool = False) -> dict:
             "pdb_path": fi.pdb_path,
             "is_net_assembly": fi.is_net_assembly,
             "compilation_timestamp": fi.time_date_stamp_str,
+            "pe_image_base": getattr(fi, "pe_image_base", None),
+            "ida_image_base": getattr(fi, "ida_image_base", None),
         },
         "security": {
             "dll_characteristics": parse_json_safe(fi.dll_characteristics),
+            "security_features": parse_json_safe(getattr(fi, "security_features", None)),
+            "load_config": _summarize_load_config(lc_parsed),
         },
         "imports": import_result,
         "exports": export_result,

@@ -52,14 +52,19 @@ sys.path.insert(0, str(_AGENT_DIR))
 from helpers.config import get_config_value  # noqa: E402
 from helpers.session_utils import (  # noqa: E402
     resolve_session_id,
+    sanitize_session_id,
     scratchpad_path as get_scratchpad_path,
     SCRATCHPADS_DIR,
     read_hook_input,
     detect_hook_platform,
     emit_stop_output,
+    resolve_hook_workspace_and_agent,
 )
 
+_DEFAULT_SCRATCHPADS_DIR = SCRATCHPADS_DIR
 _SCRATCHPADS_DIR = SCRATCHPADS_DIR
+
+_TERMINAL_STATUSES = ("DONE", "COMPLETE", "FINISHED", "BLOCKED")
 
 _DEFAULT_STALE_AGE_SECONDS = int(
     get_config_value("hooks.grind_scratchpad_stale_hours", 24)
@@ -130,7 +135,8 @@ def _validate_scratchpad_format(content: str) -> tuple[bool, list[str]]:
 
     cleaned = _strip_fenced_code_blocks(trimmed)
     has_checkbox = bool(_CHECKBOX_RE.search(cleaned))
-    has_done_marker = "DONE" in cleaned.upper() or "COMPLETE" in cleaned.upper()
+    cleaned_upper = cleaned.upper()
+    has_done_marker = any(marker in cleaned_upper for marker in _TERMINAL_STATUSES)
     if not has_checkbox and not has_done_marker:
         issues.append("No checklist items or completion marker found.")
 
@@ -143,7 +149,7 @@ def _parse_scratchpad(content: str) -> tuple[list[str], list[str], str]:
     Returns:
         completed: list of completed item descriptions
         pending:   list of pending item descriptions
-        status:    status string (e.g., "IN_PROGRESS", "DONE")
+        status:    status string (e.g., "IN_PROGRESS", "DONE", "BLOCKED")
     """
     cleaned = _strip_fenced_code_blocks(content)
     completed: list[str] = []
@@ -161,13 +167,12 @@ def _parse_scratchpad(content: str) -> tuple[list[str], list[str], str]:
     status = "UNKNOWN"
     status_match = _STATUS_RE.search(cleaned)
     if status_match:
-        status = (status_match.group(1) or status_match.group(2) or "UNKNOWN").upper()
+        raw_status = status_match.group(1) or status_match.group(2) or "UNKNOWN"
+        status = raw_status.rstrip(":.,;-").upper() or "UNKNOWN"
 
-    # Check for DONE marker only in the ## Status section to avoid
-    # false positives from task descriptions mentioning "DONE".
-    if status != "DONE":
-        # Fallback: look for a standalone DONE line only after the
-        # ## Status header, not in arbitrary content lines.
+    # Check for terminal status markers only in the ## Status section to avoid
+    # false positives from task descriptions mentioning "DONE" or "BLOCKED".
+    if status not in _TERMINAL_STATUSES:
         in_status_section = False
         for line in cleaned.splitlines():
             stripped = line.strip()
@@ -176,9 +181,15 @@ def _parse_scratchpad(content: str) -> tuple[list[str], list[str], str]:
                 continue
             if in_status_section and stripped.startswith("##"):
                 break  # left the status section
-            if in_status_section and stripped.upper() in ("DONE", "COMPLETE"):
-                status = "DONE"
-                break
+            if in_status_section and stripped:
+                upper_line = stripped.upper()
+                first_token = upper_line.split()[0].rstrip(":.,;-")
+                if upper_line in _TERMINAL_STATUSES:
+                    status = upper_line
+                    break
+                if first_token in _TERMINAL_STATUSES:
+                    status = first_token
+                    break
 
     return completed, pending, status
 
@@ -186,26 +197,32 @@ def _parse_scratchpad(content: str) -> tuple[list[str], list[str], str]:
 # ---------------------------------------------------------------------------
 # Scratchpad discovery
 # ---------------------------------------------------------------------------
-def _is_safe_scratchpad_path(path: Path) -> bool:
-    """Verify *path* is safely contained within the scratchpads directory.
+def _is_safe_scratchpad_path(
+    path: Path,
+    scratchpads_dir: Path | None = None,
+) -> bool:
+    """Verify *path* is safely contained directly within the scratchpads directory.
 
     Prevents path-traversal attacks where a malicious session ID like
     ``../../etc/passwd`` could escape the scratchpads sandbox.
     """
+    target_dir = scratchpads_dir if scratchpads_dir is not None else _SCRATCHPADS_DIR
     try:
         resolved = path.resolve()
-        scratchpads_resolved = _SCRATCHPADS_DIR.resolve()
-        # Python 3.9+ has is_relative_to(); use try/except for compat
+        scratchpads_resolved = target_dir.resolve()
         try:
             resolved.relative_to(scratchpads_resolved)
-            return True
+            return resolved.parent == scratchpads_resolved
         except ValueError:
             return False
     except OSError:
         return False
 
 
-def _find_scratchpad(session_id: str) -> Path | None:
+def _find_scratchpad(
+    session_id: str,
+    scratchpads_dir: Path | None = None,
+) -> Path | None:
     """Locate the scratchpad for this session.
 
     Returns the Path to the scratchpad file, or None if no scratchpad exists.
@@ -220,31 +237,42 @@ def _find_scratchpad(session_id: str) -> Path | None:
     All returned paths are validated to be inside the scratchpads
     directory to prevent path-traversal via crafted session IDs.
     """
-    if _SCRATCHPADS_DIR.is_dir():
-        session_path = _SCRATCHPADS_DIR / f"{session_id}.md"
-        if _is_safe_scratchpad_path(session_path) and session_path.exists():
-            return session_path
+    target_dir = scratchpads_dir if scratchpads_dir is not None else _SCRATCHPADS_DIR
+    if target_dir.is_dir():
+        if (
+            isinstance(session_id, str)
+            and session_id.strip()
+            and "/" not in session_id
+            and "\\" not in session_id
+            and ".." not in session_id
+            and ":" not in session_id
+            and "\x00" not in session_id
+        ):
+            session_path = target_dir / f"{session_id}.md"
+            if _is_safe_scratchpad_path(session_path, target_dir) and session_path.is_file():
+                return session_path
         # Fallback to default.md for sessions without a specific scratchpad
-        default_path = _SCRATCHPADS_DIR / "default.md"
-        if default_path.exists():
+        default_path = target_dir / "default.md"
+        if default_path.is_file():
             return default_path
 
     return None
 
 
-def _cleanup_stale() -> None:
+def _cleanup_stale(scratchpads_dir: Path | None = None) -> None:
     """Remove scratchpad files older than 24 hours (orphaned sessions).
 
     ``default.md`` is never cleaned up because it is an intentional
     shared fallback scratchpad, not an orphaned session artifact.
     """
-    if not _SCRATCHPADS_DIR.is_dir():
+    target_dir = scratchpads_dir if scratchpads_dir is not None else _SCRATCHPADS_DIR
+    if not target_dir.is_dir():
         return
 
     now = time.time()
     max_age_seconds = _stale_age_seconds()
     try:
-        for path in _SCRATCHPADS_DIR.iterdir():
+        for path in target_dir.iterdir():
             if path.name.startswith("."):
                 continue
             if not path.name.endswith(".md"):
@@ -279,12 +307,19 @@ def _emit_and_exit(output: dict, cleanup_path: Path | None = None) -> None:
 def main() -> None:
     stdin_data = _read_hook_input()
     platform = detect_hook_platform(stdin_data)
+    workspace_root, agent_dir = resolve_hook_workspace_and_agent(stdin_data, _AGENT_DIR)
+
+    scratchpads_dir = (
+        _SCRATCHPADS_DIR
+        if _SCRATCHPADS_DIR != _DEFAULT_SCRATCHPADS_DIR
+        else (agent_dir / "hooks" / "scratchpads")
+    )
 
     session_id = resolve_session_id(stdin_data)
-    scratchpad_path = _find_scratchpad(session_id)
+    scratchpad_path = _find_scratchpad(session_id, scratchpads_dir)
 
     # Opportunistic stale cleanup (non-blocking, best-effort)
-    _cleanup_stale()
+    _cleanup_stale(scratchpads_dir)
 
     output: dict = {}
 
@@ -292,7 +327,7 @@ def main() -> None:
         _emit_and_exit(output)
 
     try:
-        content = scratchpad_path.read_text(encoding="utf-8")
+        content = scratchpad_path.read_text(encoding="utf-8-sig")
     except OSError:
         _emit_and_exit(output)
 
@@ -302,15 +337,16 @@ def main() -> None:
     is_valid, validation_issues = _validate_scratchpad_format(content)
     completed, pending, status = _parse_scratchpad(content)
 
-    if status == "DONE":
-        _emit_and_exit(output, cleanup_path=scratchpad_path)
+    if status in _TERMINAL_STATUSES:
+        cleanup = None if status == "BLOCKED" else scratchpad_path
+        _emit_and_exit(output, cleanup_path=cleanup)
 
     if not pending and completed:
         _emit_and_exit(output, cleanup_path=scratchpad_path)
 
     if not pending and not completed:
         upper = content.upper()
-        if "DONE" in upper or "COMPLETE" in upper:
+        if any(tok in upper for tok in ("DONE", "COMPLETE", "FINISHED")):
             _emit_and_exit(output, cleanup_path=scratchpad_path)
         _emit_and_exit(output)
 
@@ -323,7 +359,7 @@ def main() -> None:
         remaining_list += f"\n  ... and {len(pending) - 10} more"
 
     try:
-        rel_path = scratchpad_path.relative_to(_WORKSPACE_ROOT)
+        rel_path = scratchpad_path.relative_to(workspace_root)
         display_path = str(rel_path).replace("\\", "/")
     except ValueError:
         display_path = str(scratchpad_path).replace("\\", "/")

@@ -163,16 +163,17 @@ python .claude/skills/callgraph-tracer/scripts/module_dependencies.py --surface 
 python .claude/skills/callgraph-tracer/scripts/module_dependencies.py --shared-functions appinfo.dll cmd.exe
 ```
 
-### analyze_detailed_xrefs.py -- Detailed Xref Analysis
+### analyze_detailed_xrefs.py -- Detailed Xref & Switch Analysis
 
-Analyze the rich `outbound_xrefs` field (not `simple_outbound_xrefs`) to surface indirect call resolution, jump table dispatch patterns, vtable-based polymorphic dispatch, and call-confidence scoring.
+Analyze the rich `outbound_xrefs` field (not `simple_outbound_xrefs`) and `loop_analysis["switches"]` to surface indirect call resolution, Control Flow Guard (`is_cfg_dispatch`) targets, intra-function switch/jump-table dispatch, vtable polymorphic dispatch (`vtable_size`), `0..100` call-confidence scoring (`< 80.0` low-confidence threshold), and optional multi-hop `--depth` callee traversal.
 
 ```bash
 # Module-wide detailed xref analysis
 python .claude/skills/callgraph-tracer/scripts/analyze_detailed_xrefs.py <db_path>
 
-# Per-function analysis
+# Per-function analysis (with optional multi-hop transitive callees via --depth)
 python .claude/skills/callgraph-tracer/scripts/analyze_detailed_xrefs.py <db_path> --function <name>
+python .claude/skills/callgraph-tracer/scripts/analyze_detailed_xrefs.py <db_path> --function <name> --depth 2 --json
 python .claude/skills/callgraph-tracer/scripts/analyze_detailed_xrefs.py <db_path> --id <function_id>
 
 # Summary mode
@@ -329,7 +330,7 @@ When a function's outbound xref has `function_id = null` (external call):
 4. Open that module's DB and search for the function by name
 5. If found, retrieve its decompiled code and continue the chain
 
-This logic is implemented in `cross_module_resolve.py` and `chain_analysis.py`.
+This logic is implemented in `cross_module_resolve.py` and `chain_analysis.py` (`chain_analysis.py` automatically infers the detached extraction workspace's `analyzed_files.db` from `starting_db` via `workspace_root_from_analysis_db(db_path)` and skips Hex-Rays failure sentinels via `has_real_decompiled()`).
 
 ## Direct Helper Module Access
 

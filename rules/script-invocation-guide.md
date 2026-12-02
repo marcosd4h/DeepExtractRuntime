@@ -82,8 +82,10 @@ python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py <modul
 
 `--json` always uses `emit_json_list("modules", [{file_name, file_extension, status, analysis_db_path}])`.
 There is **no** top-level `db_path`. `analysis_db_path` is the tracking-DB
-filename (e.g. `wesp_sys_0d25567514.db`), not an absolute path. Prefix
-`extracted_dbs/` under the extraction root (`--workspace-root` when detached).
+filename (e.g. `adhsvc_dll_e98d25a9e85fb442.db` with a 16-hex SHA-256 path
+hash in v0.9.16+, or legacy 10-hex MD5 `wesp_sys_0d25567514.db`), not an
+absolute path. Prefix `extracted_dbs/` under the extraction root
+(`--workspace-root` when detached).
 `--module` is only a name alias; it does not select a detached workspace.
 
 `<module_name>` is a positional argument (e.g. `appinfo.dll`, `cmd.exe`).
@@ -136,14 +138,14 @@ mangled_name             string   Mangled/decorated name (if any)
 string_literals          array    String constants referenced in the function
 outbound_xrefs           array    Functions this function calls (with module)
 inbound_xrefs            array    Functions that call this function
-vtable_contexts          array    vtable slot information (for virtual methods)
+vtable_contexts          array    vtable slot information (including v0.9.16 rtti_vtable)
 global_var_accesses      array    Global variables read or written
-stack_frame              object   { args_size, local_vars_size, ... }
-loop_analysis            object   { loop_count, loops: [...] }
-function_address         int|null v3-fresh start EA; null on v1 / v3-migrated NULL
-function_end_address     int|null v3 end EA
-function_size            int|null v3 size
-function_flags           int|null v3 flags
+stack_frame              object   { args_size, local_vars_size, has_gs_cookie, canary_evidence, ... }
+loop_analysis            object   { loop_count, loops: [...], switches: [...] }
+function_address         int|null v3/v4-fresh unsigned start EA; null on v1 / migrated NULL
+function_end_address     int|null v3/v4 unsigned end EA
+function_size            int|null v3/v4 size
+function_flags           int|null v3/v4 flags
 db_path                  string   Resolved absolute path to the analysis DB
 slice_applied            object   only when --slice START:END: {start, end, total_dec_lines, total_asm_lines}
 ```
@@ -224,8 +226,11 @@ list_functions.py           <db_path> [--search "<pattern>"] [--with-signatures]
 extract_function_data.py    <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json] [--slice START:END]
 lookup_function.py          <name> | --search <pattern> | --from-file PATH  [--module NAME] [--workspace-root PATH] [--json]
 resolve_function_file.py    <name> [--module NAME] [--workspace-root PATH] [--json]
+index_functions.py          [--module NAME | --all] [--app-only] [--stats] [--by-library] [--workspace-root PATH] [--json]
+query_function.py           <function> [--module NAME] [--db DB_PATH] [--workspace-root PATH] [--depth N] [--json]
 validate_command_args.py    <command> --module <name> [--workspace-root PATH] [--function NAME] [--json]
 unified_search.py           <db_path> | --all --query TERM [--workspace-root PATH] [--json]
+cleanup_workspace.py        [--older-than DAYS] [--dry-run] [--workspace-root PATH] [--agent-dir PATH] [--json]
 classify_function.py        <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json]
 build_dossier.py            <db_path> --function <name> | --id <N> | --search "<pattern>"  [--json]
 triage_summary.py           <db_path> [--top N] [--app-only] [--json]
@@ -240,8 +245,8 @@ Diagnose a detached extraction with `health_check.py --workspace PATH` (not `--w
 ```
 chain_analysis.py           <db_path> --function <name> | --id <N>  [--depth N] [--summary] [--json]
 generate_diagram.py         <db_path> --function <name> | --id <N>  [--depth N] [--format mermaid|dot] [--json]
-build_call_graph.py         <db_path> [--stats] [--json]
-analyze_detailed_xrefs.py   <db_path> [--function <name> | --id <N>] [--summary] [--json] [--no-cache]
+build_call_graph.py         <db_path> [--callers=<fn>] [--max-depth N] [--stats] [--json]
+analyze_detailed_xrefs.py   <db_path> [--function <name> | --id <N>] [--depth N] [--summary] [--json] [--no-cache]
 module_dependencies.py      --overview | --module <name> | --surface <name> | --shared-functions <mod_A> <mod_B>  [--tracking-db <path>] [--json]
 cross_module_resolve.py     <function_name> | --from-function <db_path> <func> | --resolve-all <db_path> <func>  [--id <N>] [--tracking-db <path>] [--json]
 ```
@@ -388,3 +393,26 @@ for a detached extraction.
 Use for verifying IPC index state, checking module attribution (e.g.
 confirming no servers are misattributed to svchost.exe), and inspecting
 cross-module edge injection counts.
+
+### `omp` (`oh-my-pi`) CLI & Host-Tools Invocation
+
+Launch interactive or print-mode `omp` against an installed `.claude/` overlay
+or a standalone-detached extraction directory via `bin/deepextract-omp`:
+
+```bash
+# Interactive or print-mode launch (links .omp/{rules,agents,commands,skills,extensions})
+.claude/bin/deepextract-omp --project <extraction> -- [--model openrouter/deepseek/deepseek-v4.1-flash] [-p "<prompt>"]
+python -m helpers.deepextract_omp --project <extraction> --prepare-only
+python -m helpers.deepextract_omp --project <extraction> --dry-run -- -p "<prompt>"
+```
+
+Drive headless JSON-RPC v2 sessions with the 13 read-only DeepExtract host
+tools registered via `helpers/omp_rpc_client.py`:
+
+```bash
+python .claude/helpers/omp_rpc_client.py \
+    --process-cwd <extraction> --workspace-root <extraction> \
+    --host-tools prompt --message "<prompt>" --wait-settled \
+    -- omp --mode rpc --cwd <extraction> --approval-mode yolo \
+    --model openrouter/z-ai/glm-5.3-flash --thinking high
+```

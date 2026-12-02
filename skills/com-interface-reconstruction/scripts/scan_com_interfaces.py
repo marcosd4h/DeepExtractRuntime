@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -27,7 +28,9 @@ from pathlib import Path
 from _common import (
     WORKSPACE_ROOT,
     COM_API_NAMES,
+    IINSPECTABLE_SLOTS,
     IUNKNOWN_METHOD_NAMES,
+    IUNKNOWN_SLOTS,
     QIImplementation,
     COMInterface,
     classify_iunknown_method,
@@ -38,19 +41,75 @@ from _common import (
     resolve_db_path,
 )
 
-from helpers import open_individual_analysis_db
+from helpers import load_function_index_for_db, open_individual_analysis_db
 from helpers.cache import get_cached, cache_result
 from helpers.errors import db_error_handler, safe_parse_args
+from helpers.function_index.index import get_library_tag, is_library_function
+from helpers.individual_analysis_db.records import parse_vtable_context_classes
 from helpers.json_output import emit_json
 
 
-def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = False) -> dict:
+def _classify_rtti_vtable_as_com(rtti_vt: dict, class_name: str) -> dict:
+    """Classify a v0.9.16 ``rtti_vtable`` entry as COM/WinRT."""
+    bases = [b for b in (rtti_vt.get("base_classes") or []) if isinstance(b, str) and b]
+    all_names = [class_name, *bases]
+    if any(
+        "IInspectable" in n or "IActivationFactory" in n
+        or "Windows::Foundation" in n or "Windows::Internal" in n
+        for n in all_names
+    ):
+        return {
+            "is_com": True,
+            "base_interface": "IInspectable",
+            "custom_method_start_slot": 6,
+            "confidence": "high",
+        }
+    if any("IDispatch" in n for n in all_names):
+        return {
+            "is_com": True,
+            "base_interface": "IDispatch",
+            "custom_method_start_slot": 7,
+            "confidence": "high",
+        }
+    if any("IClassFactory" in n for n in all_names):
+        return {
+            "is_com": True,
+            "base_interface": "IClassFactory",
+            "custom_method_start_slot": 5,
+            "confidence": "high",
+        }
+    if any(
+        "IUnknown" in n or "Microsoft::WRL" in n or "ATL::CCom" in n
+        or bool(re.search(r"(?:^|::)I[A-Z]\w+", n))
+        for n in all_names
+    ):
+        return {
+            "is_com": True,
+            "base_interface": "IUnknown",
+            "custom_method_start_slot": 3,
+            "confidence": "medium",
+        }
+    return {
+        "is_com": False,
+        "base_interface": None,
+        "custom_method_start_slot": 0,
+        "confidence": "none",
+    }
+
+
+def scan_module(
+    db_path: str,
+    vtable_only: bool = False,
+    *,
+    no_cache: bool = False,
+    app_only: bool = False,
+) -> dict:
     """Scan a module for all COM-related structures.
 
     Returns a comprehensive dict with QI implementations, vtable interfaces,
     COM API usage, and summary statistics.
     """
-    params = {"vtable_only": vtable_only}
+    params = {"vtable_only": vtable_only, "app_only": True} if app_only else {"vtable_only": vtable_only}
     if not no_cache:
         cached = get_cached(db_path, "scan_com_interfaces", params=params)
         if cached is not None:
@@ -63,6 +122,8 @@ def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = Fal
 
             all_functions = db.get_all_functions()
 
+    function_index = load_function_index_for_db(db_path)
+
     qi_impls: list[QIImplementation] = []
     addref_impls: list[QIImplementation] = []
     release_impls: list[QIImplementation] = []
@@ -70,17 +131,27 @@ def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = Fal
     wrl_function_count = 0
     com_api_callers: dict[str, list[dict]] = defaultdict(list)
     vtable_context_count = 0
+    scanned_count = 0
 
-    # Collect unique vtable skeletons (deduplicate by content)
+    # Collect unique vtable skeletons & rtti_vtable keys (deduplicate by content)
     seen_vtable_skeletons: set[str] = set()
+    seen_rtti_keys: set[tuple[str, str, int]] = set()
 
     for func in all_functions:
         fname = func.function_name or ""
         mangled = func.mangled_name or ""
         fid = func.function_id
 
+        idx_entry = None
+        if function_index is not None:
+            idx_entry = function_index.get(fname) or function_index.get(mangled)
+        lib_tag = get_library_tag(idx_entry) if idx_entry is not None else None
+        if app_only and idx_entry is not None and is_library_function(idx_entry):
+            continue
+        scanned_count += 1
+
         # --- Detect WRL functions ---
-        if "Microsoft::WRL" in fname or "Microsoft::WRL" in mangled:
+        if "Microsoft::WRL" in fname or "Microsoft::WRL" in mangled or lib_tag == "WRL":
             wrl_function_count += 1
 
         if not vtable_only:
@@ -88,7 +159,9 @@ def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = Fal
             method_type = classify_iunknown_method(fname)
             if method_type and mangled:
                 parsed = parse_com_class_from_mangled(mangled)
-                class_name = parsed["class_name"] if parsed else ""
+                class_name = parsed["class_name"] if parsed else (
+                    fname.rsplit("::", 1)[0] if "::" in fname else ""
+                )
                 impl = QIImplementation(
                     function_id=fid,
                     function_name=fname,
@@ -117,49 +190,126 @@ def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = Fal
                                 "function_name": fname,
                             })
 
-        # --- Extract vtable contexts ---
+        # --- Extract validated vtable contexts and v0.9.16 rtti_vtable ---
+        valid_vt_classes = parse_vtable_context_classes(func.vtable_contexts)
+        if not valid_vt_classes:
+            continue
+        vtable_context_count += 1
+
         vtable_ctx = parse_json_safe(func.vtable_contexts)
-        if vtable_ctx and isinstance(vtable_ctx, list):
-            vtable_context_count += 1
-            for entry in vtable_ctx:
-                if not isinstance(entry, dict):
+        if not vtable_ctx or not isinstance(vtable_ctx, list):
+            continue
+
+        for entry in vtable_ctx:
+            if not isinstance(entry, dict):
+                continue
+            classes = entry.get("reconstructed_classes", [])
+            source_ea = entry.get("source_ea", "")
+            rtti_vt = entry.get("rtti_vtable") if isinstance(entry.get("rtti_vtable"), dict) else None
+            rtti_cls_names = (
+                parse_vtable_context_classes([{"rtti_vtable": rtti_vt}])
+                if rtti_vt is not None else []
+            )
+            emitted_rtti_for_entry = False
+
+            for skeleton in classes:
+                if not isinstance(skeleton, str) or skeleton in seen_vtable_skeletons:
                     continue
-                classes = entry.get("reconstructed_classes", [])
-                source_ea = entry.get("source_ea", "")
-                for skeleton in classes:
-                    if not isinstance(skeleton, str):
-                        continue
-                    # Deduplicate
-                    if skeleton in seen_vtable_skeletons:
-                        continue
-                    seen_vtable_skeletons.add(skeleton)
+                skel_classes = parse_vtable_context_classes([{"reconstructed_classes": [skeleton]}])
+                if not skel_classes:
+                    continue
+                seen_vtable_skeletons.add(skeleton)
 
-                    methods = parse_vtable_methods(skeleton)
-                    if not methods:
-                        continue
+                raw_methods = parse_vtable_methods(skeleton)
+                methods = [
+                    {**m, "slot": idx, "offset_hex": f"0x{idx * 8:02X}"}
+                    for idx, m in enumerate(
+                        m for m in raw_methods
+                        if "`RTTI Complete Object Locator'" not in m.get("raw_signature", "")
+                    )
+                ]
+                if not methods:
+                    continue
 
-                    # Extract class name from skeleton
-                    import re
-                    class_match = re.search(r'class\s+(?:[\w]+\s+)?([\w:]+(?:<[^>]+>)?)', skeleton)
-                    vtable_class = class_match.group(1) if class_match else "(unknown)"
+                vtable_class = skel_classes[0]
+                com_info = classify_vtable_as_com(methods, class_name=vtable_class)
+                if not com_info["is_com"] and rtti_vt is not None and vtable_class in rtti_cls_names:
+                    com_info = _classify_rtti_vtable_as_com(rtti_vt, vtable_class)
 
-                    com_info = classify_vtable_as_com(methods, class_name=vtable_class)
-
-                    vtable_interfaces.append({
-                        "source_function_id": fid,
-                        "source_ea": source_ea,
+                vt_item: dict = {
+                    "source_function_id": fid,
+                    "source_ea": source_ea,
+                    "class_name": vtable_class,
+                    "methods": methods,
+                    "slot_count": len(methods),
+                    "is_com": com_info["is_com"],
+                    "base_interface": com_info["base_interface"],
+                    "custom_method_start_slot": com_info["custom_method_start_slot"],
+                    "confidence": com_info["confidence"],
+                }
+                if rtti_vt is not None and vtable_class in rtti_cls_names:
+                    emitted_rtti_for_entry = True
+                    vt_item["rtti_vtable"] = {
                         "class_name": vtable_class,
-                        "methods": methods,
-                        "slot_count": len(methods),
-                        "is_com": com_info["is_com"],
-                        "base_interface": com_info["base_interface"],
-                        "custom_method_start_slot": com_info["custom_method_start_slot"],
-                        "confidence": com_info["confidence"],
-                    })
+                        "base_classes": list(rtti_vt.get("base_classes") or []),
+                        "subobject_offset": rtti_vt.get("subobject_offset", 0),
+                        "slot_count": rtti_vt.get("slot_count", len(methods)),
+                        "source": rtti_vt.get("source", ""),
+                    }
+                vtable_interfaces.append(vt_item)
+
+            if rtti_vt is not None and rtti_cls_names and not emitted_rtti_for_entry:
+                rtti_cls = rtti_cls_names[0]
+                rtti_key = (
+                    str(rtti_vt.get("address") or source_ea),
+                    rtti_cls,
+                    int(rtti_vt.get("subobject_offset") or 0),
+                )
+                if rtti_key in seen_rtti_keys:
+                    continue
+                seen_rtti_keys.add(rtti_key)
+                com_info = _classify_rtti_vtable_as_com(rtti_vt, rtti_cls)
+                slot_count = int(rtti_vt.get("slot_count") or 0)
+                base_map = (
+                    IINSPECTABLE_SLOTS
+                    if com_info["base_interface"] == "IInspectable"
+                    else IUNKNOWN_SLOTS
+                )
+                synth_methods = (
+                    [
+                        {
+                            "slot": s,
+                            "offset_hex": f"0x{s * 8:02X}",
+                            "method_name": base_map.get(s, f"Slot_{s}"),
+                            "raw_signature": f"{base_map.get(s, f'Slot_{s}')}()",
+                        }
+                        for s in range(slot_count)
+                    ]
+                    if com_info["is_com"] and slot_count > 0
+                    else []
+                )
+                vtable_interfaces.append({
+                    "source_function_id": fid,
+                    "source_ea": rtti_vt.get("address") or source_ea,
+                    "class_name": rtti_cls,
+                    "methods": synth_methods,
+                    "slot_count": slot_count,
+                    "is_com": com_info["is_com"],
+                    "base_interface": com_info["base_interface"],
+                    "custom_method_start_slot": com_info["custom_method_start_slot"],
+                    "confidence": com_info["confidence"],
+                    "rtti_vtable": {
+                        "class_name": rtti_cls,
+                        "base_classes": list(rtti_vt.get("base_classes") or []),
+                        "subobject_offset": rtti_vt.get("subobject_offset", 0),
+                        "slot_count": slot_count,
+                        "source": rtti_vt.get("source", ""),
+                    },
+                })
 
     # Build summary
     summary = {
-        "total_functions_scanned": len(all_functions),
+        "total_functions_scanned": scanned_count,
         "qi_implementations": len(qi_impls),
         "addref_implementations": len(addref_impls),
         "release_implementations": len(release_impls),
@@ -171,11 +321,14 @@ def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = Fal
         "com_api_callers": {api: len(callers) for api, callers in com_api_callers.items()},
     }
 
-    # Identify unique COM classes from QI implementations
+    # Identify unique COM classes from QI implementations + RTTI COM vtables
     com_classes: set[str] = set()
     for impl in qi_impls + addref_impls + release_impls:
         if impl.class_name:
             com_classes.add(impl.class_name)
+    for v in vtable_interfaces:
+        if v.get("is_com") and v.get("rtti_vtable") and v.get("class_name"):
+            com_classes.add(v["class_name"])
     summary["unique_com_classes"] = len(com_classes)
 
     result = {
@@ -189,7 +342,8 @@ def scan_module(db_path: str, vtable_only: bool = False, *, no_cache: bool = Fal
         "com_classes": sorted(com_classes),
     }
 
-    cache_result(db_path, "scan_com_interfaces", result, params=params)
+    if not no_cache:
+        cache_result(db_path, "scan_com_interfaces", result, params=params)
     return result
 
 
@@ -292,12 +446,19 @@ def main() -> None:
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     parser.add_argument("--vtable-only", action="store_true",
                         help="Only scan vtable contexts (skip QI/API detection)")
+    parser.add_argument("--app-only", action="store_true",
+                        help="Exclude library/boilerplate functions")
     parser.add_argument("--no-cache", action="store_true", help="Bypass result cache")
     args = safe_parse_args(parser)
 
     db_path = resolve_db_path(args.db_path)
     with db_error_handler(db_path, "COM interface scanning"):
-        data = scan_module(db_path, vtable_only=args.vtable_only, no_cache=args.no_cache)
+        data = scan_module(
+            db_path,
+            vtable_only=args.vtable_only,
+            no_cache=args.no_cache,
+            app_only=args.app_only,
+        )
 
     if args.json:
         emit_json(data)

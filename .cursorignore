@@ -12,3 +12,9 @@ workspace/*
 cache/
 hooks/scratchpads/
 agents/*/state/
+.omp/
+work/omp/
+config/secrets.env
+config/secrets*.env
+config/omp/models.yml
+config/omp/models.yaml

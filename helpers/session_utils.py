@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -31,6 +32,97 @@ SCRATCHPADS_DIR: Path = _AGENT_DIR / "hooks" / "scratchpads"
 
 PLATFORM_CLAUDE_CODE = "claude_code"
 PLATFORM_CURSOR = "cursor"
+
+_SAFE_SESSION_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def sanitize_session_id(session_id: str) -> str:
+    """Return a filesystem-safe session ID stem unable to traverse paths.
+
+    Strips/replaces path separators, ``..`` segments, control characters,
+    and Windows-illegal filename characters with underscores.  Never returns
+    an empty string, ``.``, or ``..``.
+    """
+    raw = str(session_id or "").strip()
+    cleaned = raw.replace("\\", "/").replace("..", "_")
+    cleaned = _SAFE_SESSION_CHARS_RE.sub("_", cleaned)
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", "_")
+    cleaned = re.sub(r"_+", "_", cleaned).strip("._")
+    if not cleaned:
+        return "invalid_session"
+    return cleaned[:128]
+
+
+def resolve_hook_workspace_and_agent(
+    stdin_data: dict | None,
+    default_agent_dir: Path,
+) -> tuple[Path, Path]:
+    """Resolve ``(workspace_root, agent_dir)`` for lifecycle hooks.
+
+    Resolution priority for ``workspace_root``:
+      1. ``stdin_data.get("cwd")`` if it is an existing directory
+      2. ``(stdin_data.get("workspace_roots") or [None])[0]`` if it is an existing directory
+      3. ``<Path.cwd()>/.omp/.deepextract_runtime.json`` (``project_root`` field, or ``Path.cwd()``)
+      4. ``default_agent_dir.parent``
+
+    ``agent_dir`` resolves to ``workspace_root / ".claude"`` when
+    ``(workspace_root / ".claude" / "hooks.json").is_file()`` is true,
+    otherwise *default_agent_dir*.
+    """
+    resolved_default_agent = Path(default_agent_dir).resolve()
+    data = stdin_data if isinstance(stdin_data, dict) else {}
+
+    workspace_root: Path | None = None
+
+    cwd_val = data.get("cwd")
+    if isinstance(cwd_val, str) and cwd_val.strip():
+        try:
+            cand = Path(cwd_val.strip())
+            if cand.is_dir():
+                workspace_root = cand.resolve()
+        except OSError:
+            pass
+
+    if workspace_root is None:
+        roots = data.get("workspace_roots")
+        first_root = roots[0] if isinstance(roots, (list, tuple)) and roots else None
+        if isinstance(first_root, str) and first_root.strip():
+            try:
+                cand = Path(first_root.strip())
+                if cand.is_dir():
+                    workspace_root = cand.resolve()
+            except OSError:
+                pass
+
+    if workspace_root is None:
+        try:
+            cwd_dir = Path.cwd()
+            manifest_path = cwd_dir / ".omp" / ".deepextract_runtime.json"
+            if manifest_path.is_file():
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+                if isinstance(manifest, dict):
+                    proj_root = manifest.get("project_root")
+                    if isinstance(proj_root, str) and proj_root.strip():
+                        proj_cand = Path(proj_root.strip())
+                        if proj_cand.is_dir():
+                            workspace_root = proj_cand.resolve()
+                if workspace_root is None:
+                    workspace_root = cwd_dir.resolve()
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    if workspace_root is None:
+        workspace_root = resolved_default_agent.parent
+
+    claude_overlay = workspace_root / ".claude"
+    try:
+        has_overlay_hooks = (claude_overlay / "hooks.json").is_file()
+    except OSError:
+        has_overlay_hooks = False
+
+    agent_dir = claude_overlay if has_overlay_hooks else resolved_default_agent
+    return workspace_root, agent_dir
 
 
 def detect_hook_platform(stdin_data: dict) -> str:
@@ -75,18 +167,41 @@ def resolve_session_id(stdin_data: dict) -> str:
     return str(uuid.uuid4())
 
 
-def scratchpad_path(session_id: str) -> Path:
+def scratchpad_path(session_id: str, agent_dir: Path | None = None) -> Path:
     """Return the expected scratchpad path for *session_id*.
+
+    Parameters
+    ----------
+    session_id:
+        Session identifier stem (without ``.md``).
+    agent_dir:
+        Optional runtime/agent directory (e.g. ``.claude`` or detached runtime
+        root).  Defaults to :data:`SCRATCHPADS_DIR` when ``None``.
 
     Does **not** check whether the file exists -- callers decide that.
 
-    Raises :class:`ValueError` if the resolved path would escape
-    the scratchpads directory (path-traversal protection).
+    Raises :class:`ValueError` if *session_id* contains unsafe path characters
+    or if the resolved path would escape the scratchpads directory
+    (path-traversal protection).
     """
-    candidate = SCRATCHPADS_DIR / f"{session_id}.md"
+    if (
+        not isinstance(session_id, str)
+        or not session_id.strip()
+        or session_id in {".", ".."}
+        or "/" in session_id
+        or "\\" in session_id
+        or ".." in session_id
+        or ":" in session_id
+        or "\x00" in session_id
+    ):
+        raise ValueError(
+            f"Invalid session_id {session_id!r}: contains unsafe path characters"
+        )
+    base_dir = (Path(agent_dir) / "hooks" / "scratchpads") if agent_dir is not None else SCRATCHPADS_DIR
+    candidate = base_dir / f"{session_id}.md"
     try:
         resolved = candidate.resolve()
-        resolved.relative_to(SCRATCHPADS_DIR.resolve())
+        resolved.relative_to(base_dir.resolve())
     except (ValueError, OSError) as exc:
         raise ValueError(
             f"Invalid session_id {session_id!r}: resolved path escapes "

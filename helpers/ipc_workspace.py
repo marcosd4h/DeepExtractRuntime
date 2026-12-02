@@ -20,23 +20,28 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .errors import log_warning
+from .script_runner import get_workspace_root
 
 _log = logging.getLogger(__name__)
 
-_WORKSPACE_ROOT = Path(__file__).resolve().parents[1]
+_WORKSPACE_ROOT = get_workspace_root()
 _EXTRACTED_CODE_DIR = _WORKSPACE_ROOT / "extracted_code"
 
 ALL_IPC_TYPES = ("com", "rpc", "winrt")
 
 
-def _resolve_module_filename(folder_name: str) -> Optional[str]:
+def _resolve_module_filename(
+    folder_name: str,
+    extracted_code_dir: Optional[Path] = None,
+) -> Optional[str]:
     """Map a workspace folder name to its canonical PE filename.
 
     Reads ``file_info.json`` from the module folder to get the authoritative
     ``file_name`` (e.g. ``srvsvc.dll``).  Falls back to heuristic reversal
     of the folder naming convention when the JSON is absent.
     """
-    fi_path = _EXTRACTED_CODE_DIR / folder_name / "file_info.json"
+    code_root = extracted_code_dir if extracted_code_dir is not None else _EXTRACTED_CODE_DIR
+    fi_path = code_root / folder_name / "file_info.json"
     if fi_path.is_file():
         try:
             with open(fi_path, "r", encoding="utf-8") as f:
@@ -58,13 +63,20 @@ def _resolve_module_filename(folder_name: str) -> Optional[str]:
     return None
 
 
-def _get_workspace_modules() -> dict[str, str]:
+def _get_workspace_modules(workspace_root: Optional[Path | str] = None) -> dict[str, str]:
     """Return ``{canonical_filename: folder_name}`` for all workspace modules."""
     from .function_index import list_extracted_modules
 
+    ws_path = Path(workspace_root).resolve() if workspace_root is not None else None
+    code_root = (ws_path / "extracted_code") if ws_path is not None else _EXTRACTED_CODE_DIR
     result: dict[str, str] = {}
-    for folder in list_extracted_modules():
-        filename = _resolve_module_filename(folder)
+    folders = (
+        list_extracted_modules(workspace_root=ws_path)
+        if ws_path is not None
+        else list_extracted_modules()
+    )
+    for folder in folders:
+        filename = _resolve_module_filename(folder, extracted_code_dir=code_root)
         if filename:
             result[filename] = folder
     return result
@@ -116,12 +128,15 @@ def _summarize_winrt_server(server: Any) -> dict[str, Any]:
 
 def discover_workspace_ipc_servers(
     ipc_types: Optional[list[str]] = None,
+    *,
+    workspace_root: Optional[Path | str] = None,
 ) -> dict[str, Any]:
     """Intersect workspace modules with COM/RPC/WinRT indexes.
 
     Args:
         ipc_types: Which IPC types to check. ``None`` means all three.
                    Valid values: ``"com"``, ``"rpc"``, ``"winrt"``.
+        workspace_root: Optional explicit extraction workspace root.
 
     Returns:
         A dict with per-type results keyed by module filename, plus a
@@ -132,7 +147,7 @@ def discover_workspace_ipc_servers(
     if invalid:
         raise ValueError(f"Unknown IPC types: {invalid}")
 
-    ws_modules = _get_workspace_modules()
+    ws_modules = _get_workspace_modules(workspace_root=workspace_root)
     filenames = list(ws_modules.keys())
 
     result: dict[str, Any] = {

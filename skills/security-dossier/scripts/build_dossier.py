@@ -58,6 +58,10 @@ from helpers import (
     search_functions_by_pattern,
     validate_function_id,
 )
+from helpers.individual_analysis_db.records import (
+    parse_vtable_context_classes,
+    partition_analysis_diagnostics,
+)
 from helpers.errors import db_error_handler
 from helpers.progress import status_message
 
@@ -122,6 +126,7 @@ class DossierBuilder:
         callee_depth: int = 4,
         extra_entrypoint_names: set[str] | None = None,
         function_index: dict | None = None,
+        segments: list | None = None,
     ) -> None:
         self.db_path = db_path
         self.func = func
@@ -129,6 +134,7 @@ class DossierBuilder:
         self.all_functions = all_functions
         self.callee_depth = callee_depth
         self._function_index = function_index
+        self.segments = segments or []
 
         # Build indexes
         self._func_by_id: dict[int, Any] = {}
@@ -209,6 +215,7 @@ class DossierBuilder:
         """Build and return the complete dossier as a dict."""
         result = {
             "identity": self._identity(),
+            "binary_context": self._binary_context(),
             "classification": self._classification(),
             "reachability": self._reachability(),
             "data_exposure": self._data_exposure(),
@@ -232,6 +239,8 @@ class DossierBuilder:
         return {
             "function_id": self.func.function_id,
             "function_name": self.fname,
+            "function_address": getattr(self.func, "function_address", None),
+            "function_size": getattr(self.func, "function_size", None),
             "function_signature": self.func.function_signature,
             "function_signature_extended": self.func.function_signature_extended,
             "mangled_name": self.func.mangled_name,
@@ -240,6 +249,53 @@ class DossierBuilder:
             "has_assembly": bool(self.func.assembly_code and self.func.assembly_code.strip()),
             "module_name": self.file_info.file_name if self.file_info else None,
             "module_description": self.file_info.file_description if self.file_info else None,
+            "pe_image_base": getattr(self.file_info, "pe_image_base", None) if self.file_info else None,
+            "ida_image_base": getattr(self.file_info, "ida_image_base", None) if self.file_info else None,
+        }
+
+    def _binary_context(self) -> dict:
+        """Surface Schema v4 module context (bases, directories, segments, load_config)."""
+        fi = self.file_info
+        pe_base = getattr(fi, "pe_image_base", None) if fi else None
+        ida_base = getattr(fi, "ida_image_base", None) if fi else None
+        dd = _ensure_dict(parse_json_safe(getattr(fi, "data_directories", None)) if fi else None)
+        tls_dir = _ensure_dict(parse_json_safe(getattr(fi, "tls_directory", None)) if fi else None)
+        lc_raw = _ensure_dict(parse_json_safe(getattr(fi, "load_config", None)) if fi else None)
+        load_config_summary = {
+            "present": bool(lc_raw.get("present")),
+            "security_cookie": lc_raw.get("security_cookie"),
+            "guard_cf_check_function": lc_raw.get("guard_cf_check_function"),
+            "guard_cf_dispatch": lc_raw.get("guard_cf_dispatch"),
+            "guard_flags": lc_raw.get("guard_flags"),
+            "guard_xfg_check_function": lc_raw.get("guard_xfg_check_function"),
+            "guard_xfg_dispatch": lc_raw.get("guard_xfg_dispatch"),
+            "guard_xfg_table_dispatch": lc_raw.get("guard_xfg_table_dispatch"),
+        } if lc_raw else {}
+
+        seg_items = []
+        for s in self.segments:
+            if isinstance(s, dict):
+                seg_items.append({
+                    k: v for k, v in s.items()
+                    if k != "data_blob" and not isinstance(v, (bytes, bytearray))
+                })
+        segments_summary = {
+            "segment_count": len(seg_items),
+            "total_virtual_size": sum(
+                (s.get("virtual_size") or 0)
+                for s in seg_items
+                if isinstance(s.get("virtual_size"), int)
+            ),
+            "segments": seg_items,
+        }
+
+        return {
+            "pe_image_base": pe_base,
+            "ida_image_base": ida_base,
+            "data_directories": dd,
+            "tls_directory": tls_dir,
+            "load_config": load_config_summary,
+            "segments": segments_summary,
         }
 
     def _classification(self) -> dict:
@@ -559,6 +615,11 @@ class DossierBuilder:
                         if loop.get("is_infinite"):
                             has_infinite = True
 
+        switches = _ensure_list(self.loop_analysis.get("switches")) if self.loop_analysis else []
+        chunk_count = self.loop_analysis.get("chunk_count") if self.loop_analysis else None
+        stack_vars = _ensure_list(self.stack_frame.get("stack_vars"))
+        exception_handlers = _ensure_list(self.stack_frame.get("exception_handlers"))
+        hexrays_lvars = _ensure_list(self.stack_frame.get("hexrays_lvars"))
         string_categories = {}
 
         return {
@@ -566,11 +627,23 @@ class DossierBuilder:
             "max_cyclomatic_complexity": max_cyclomatic,
             "total_loop_instructions": total_loop_insns,
             "has_infinite_loop": has_infinite,
+            "switches": switches,
+            "switch_count": len(switches),
+            "chunk_count": chunk_count,
             "local_vars_size": self.stack_frame.get("local_vars_size"),
             "args_size": self.stack_frame.get("args_size"),
             "saved_regs_size": self.stack_frame.get("saved_regs_size"),
             "has_exception_handler": self.stack_frame.get("exception_handler"),
             "frame_pointer_present": self.stack_frame.get("frame_pointer_present"),
+            "has_gs_cookie": self.stack_frame.get("has_gs_cookie"),
+            "canary_evidence": self.stack_frame.get("canary_evidence"),
+            "calling_convention": self.stack_frame.get("calling_convention"),
+            "stack_vars": stack_vars,
+            "stack_var_count": len(stack_vars),
+            "exception_handlers": exception_handlers,
+            "exception_handler_count": len(exception_handlers),
+            "hexrays_lvars": hexrays_lvars,
+            "hexrays_lvar_count": len(hexrays_lvars),
             "string_count": len(self.strings),
             "strings_sample": self.strings[:15],
             "string_categories": string_categories,
@@ -580,17 +653,7 @@ class DossierBuilder:
         """Class methods and direct call chain peers."""
         class_name = None
         class_methods: list[dict] = []
-        vtable_classes: list[str] = []
-
-        # Vtable-based class detection (more reliable than name parsing)
-        for vt in self.vtable_contexts:
-            if not isinstance(vt, dict):
-                continue
-            for rc in _ensure_list(vt.get("reconstructed_classes")):
-                if isinstance(rc, str) and "::" in rc:
-                    parts = rc.split("::")
-                    if len(parts) >= 2:
-                        vtable_classes.append("::".join(parts[:-1]))
+        vtable_classes = parse_vtable_context_classes(self.vtable_contexts)
 
         if "::" in self.fname:
             class_name = self.fname.rsplit("::", 1)[0]
@@ -650,11 +713,14 @@ class DossierBuilder:
 
     def _data_quality(self) -> dict:
         """Surface extraction-time errors and warnings."""
-        errors = self.analysis_errors
+        errors, warnings = partition_analysis_diagnostics(self.analysis_errors)
         return {
             "has_issues": bool(errors),
+            "has_warnings": bool(warnings),
             "analysis_errors": errors[:20] if errors else [],
             "error_count": len(errors),
+            "analysis_warnings": warnings[:20] if warnings else [],
+            "warning_count": len(warnings),
         }
 
 
@@ -775,8 +841,10 @@ def format_text(dossier: dict, db_path: str) -> str:
     lines.append(f"  Externally Reachable: {'YES' if reach['externally_reachable'] else 'No'}")
     lines.append(f"  Direct Callers:       {reach['direct_caller_count']}")
     for c in reach["direct_callers"][:15]:
-        tag = f"[internal, ID={c['id']}]" if c["is_internal"] else f"[external, {c['module']}]"
-        lines.append(f"    <- {c['name']} {tag}")
+        cid = c.get("function_id", c.get("id"))
+        cname = c.get("function_name", c.get("name", "?"))
+        tag = f"[internal, ID={cid}]" if c["is_internal"] else f"[external, {c['module']}]"
+        lines.append(f"    <- {cname} {tag}")
     if reach["direct_caller_count"] > 15:
         lines.append(f"    ... and {reach['direct_caller_count'] - 15} more")
     lines.append(f"  Transitive Callers:   {reach['transitive_caller_count']} (within 10 hops)")
@@ -892,22 +960,36 @@ def format_text(dossier: dict, db_path: str) -> str:
     lines.append(f"    Args Size:          {_hex_or_none(complexity['args_size'])}")
     lines.append(f"    Saved Regs:         {_hex_or_none(complexity['saved_regs_size'])}")
     lines.append(f"    Exception Handler:  {_bool_str(complexity['has_exception_handler'])}")
+    if complexity.get("has_gs_cookie") is not None:
+        ev = complexity.get("canary_evidence")
+        ev_suffix = f" ({ev})" if ev else ""
+        lines.append(f"    GS Cookie:          {_bool_str(complexity['has_gs_cookie'])}{ev_suffix}")
+    if complexity.get("calling_convention") is not None:
+        lines.append(f"    Calling Convention: {complexity['calling_convention']}")
+    if complexity.get("switch_count"):
+        lines.append(f"    Switches:           {complexity['switch_count']}")
+    if complexity.get("chunk_count") is not None:
+        lines.append(f"    Chunks:             {complexity['chunk_count']}")
 
     # 7. Neighbors
     _section(lines, "7. NEIGHBORING CONTEXT")
     if neighbors["class_name"]:
         lines.append(f"  Class: {neighbors['class_name']} ({neighbors['class_method_count']} other methods)")
         for m in neighbors["class_methods"][:20]:
+            mid = m.get("function_id", m.get("id"))
+            mname = m.get("function_name", m.get("name", "?"))
             dec = " [decompiled]" if m["has_decompiled"] else ""
-            lines.append(f"    - {m['name']} (ID={m['id']}){dec}")
+            lines.append(f"    - {mname} (ID={mid}){dec}")
         if neighbors["class_method_count"] > 20:
             lines.append(f"    ... and {neighbors['class_method_count'] - 20} more")
     else:
         lines.append(f"  Class: (standalone function)")
     lines.append(f"\n  Direct Callees ({neighbors['direct_callee_count']}):")
     for c in neighbors["direct_callees"][:20]:
-        tag = f"[internal, ID={c['id']}]" if c["is_internal"] else f"[{c['module']}]"
-        lines.append(f"    -> {c['name']} {tag}")
+        cid = c.get("function_id", c.get("id"))
+        cname = c.get("function_name", c.get("name", "?"))
+        tag = f"[internal, ID={cid}]" if c["is_internal"] else f"[{c['module']}]"
+        lines.append(f"    -> {cname} {tag}")
     if neighbors["direct_callee_count"] > 20:
         lines.append(f"    ... and {neighbors['direct_callee_count'] - 20} more")
 
@@ -1035,6 +1117,7 @@ def main() -> None:
 
         file_info = db.get_file_info()
         all_functions = db.get_all_functions()
+        segments = db.get_segments() if hasattr(db, "get_segments") else []
 
     status_message(
         f"Building dossier for {func.function_name} "
@@ -1051,10 +1134,12 @@ def main() -> None:
         callee_depth=args.callee_depth,
         extra_entrypoint_names=extra_ep_names,
         function_index=function_index,
+        segments=segments,
     )
     dossier = builder.build()
 
-    cache_result(db_path, "security_dossier", dossier, params=cache_params)
+    if not args.no_cache:
+        cache_result(db_path, "security_dossier", dossier, params=cache_params)
 
     if args.json:
         emit_json(dossier, default=str)

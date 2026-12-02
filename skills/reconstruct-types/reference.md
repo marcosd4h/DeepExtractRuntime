@@ -175,14 +175,24 @@ Stored per-function in the DB as a JSON array:
 ```json
 [
   {
+    "rtti_vtable": {
+      "address": "0x180012340",
+      "class_name": "CMyClass",
+      "base_classes": ["IBase"],
+      "slot_count": 4,
+      "subobject_offset": 0,
+      "source": "msvc_rtti"
+    },
     "reconstructed_classes": [
       "class CMyClass {\n  virtual void Method1();\n  virtual void Method2();\n};"
     ],
-    "source_ea": "0x180012345",
+    "source_ea": "0x180012340",
     "extraction_type": "detailed_vtable_analysis"
   }
 ]
 ```
+
+`list_types.py` and `extract_class_hierarchy.py` use `parse_vtable_context_classes(vtable_contexts)` (consuming `rtti_vtable` class/base/slot metadata and ISO C++ / MSVC ABI-validated `reconstructed_classes`) so non-vtable `.CRT$XCU` / `.rdata` symbols are rejected deterministically.
 
 ### Using VTable Skeletons
 

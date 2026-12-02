@@ -115,10 +115,11 @@ def classify_all_functions(
                 result = classify_function(func, function_index=function_index)
                 results.append(result)
 
-    cache_result(db_path, "classify_module", {
-        "module_info": module_info,
-        "results": [_result_to_cacheable(r) for r in results],
-    })
+    if not no_cache:
+        cache_result(db_path, "classify_module", {
+            "module_info": module_info,
+            "results": [_result_to_cacheable(r) for r in results],
+        })
 
     return module_info, results
 

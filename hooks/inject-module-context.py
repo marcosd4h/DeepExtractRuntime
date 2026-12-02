@@ -39,11 +39,13 @@ from helpers.analyzed_files_db import open_analyzed_files_db  # noqa: E402
 from helpers.config import get_config_value  # noqa: E402
 from helpers.session_utils import (  # noqa: E402
     resolve_session_id,
+    sanitize_session_id,
     scratchpad_path,
     SCRATCHPADS_DIR,
     read_hook_input,
     detect_hook_platform,
     emit_session_start_output,
+    resolve_hook_workspace_and_agent,
 )
 from hooks._scanners import (  # noqa: E402
     scan_modules,
@@ -72,7 +74,8 @@ _DEFAULT_CONTEXT_LEVEL = "standard"
 _DEFAULT_MODULE_THRESHOLD = 25
 _HOOK_DEADLINE_SECONDS = float(get_config_value("hooks.session_start_timeout_seconds", 15))
 
-_MODULE_LIST_SIDECAR = _WORKSPACE_ROOT / ".claude" / "cache" / "_module_list.json"
+_DEFAULT_MODULE_LIST_SIDECAR = _WORKSPACE_ROOT / ".claude" / "cache" / "_module_list.json"
+_MODULE_LIST_SIDECAR = _DEFAULT_MODULE_LIST_SIDECAR
 
 _hook_start_time: float = 0.0
 
@@ -92,12 +95,21 @@ def _scan_modules_from_tracking_db(tracking_db_path):
     return scan_modules_from_tracking_db(tracking_db_path, open_analyzed_files_db)
 
 
-def _load_module_list_sidecar(tracking_db_path):
-    return load_module_list_sidecar(_MODULE_LIST_SIDECAR, tracking_db_path)
+def _load_module_list_sidecar(
+    tracking_db_path: Path,
+    sidecar_path: Path | None = None,
+) -> list[dict] | None:
+    target = sidecar_path if sidecar_path is not None else _MODULE_LIST_SIDECAR
+    return load_module_list_sidecar(target, tracking_db_path)
 
 
-def _save_module_list_sidecar(modules, tracking_db_path):
-    save_module_list_sidecar(_MODULE_LIST_SIDECAR, modules, tracking_db_path)
+def _save_module_list_sidecar(
+    modules: list[dict],
+    tracking_db_path: Path,
+    sidecar_path: Path | None = None,
+) -> None:
+    target = sidecar_path if sidecar_path is not None else _MODULE_LIST_SIDECAR
+    save_module_list_sidecar(target, modules, tracking_db_path)
 
 
 def _normalize_context_level(value: str | None) -> str:
@@ -130,23 +142,29 @@ def _load_command_registry(commands_dir: Path) -> dict:
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
-def _emit_minimal_fallback(session_id: str, module_count: int, platform: str) -> None:
+def _emit_minimal_fallback(
+    session_id: str,
+    module_count: int,
+    platform: str,
+    scratchpad_display_path: str | None = None,
+) -> None:
     """Emit a minimal context when the deadline is exceeded."""
     lines = [
         "## DeepExtractIDA Workspace Context (auto-injected)",
         "",
         f"**{module_count:,} extracted module(s)** (context truncated due to scale)",
         "",
-        "**Read `.claude/CLAUDE.md`** for runtime architecture, conventions, and getting-started guide.",
+        "**Read `.claude/AGENTS.md` (or `.claude/CLAUDE.md`)** for runtime architecture, conventions, and getting-started guide.",
         "",
         "Use `/search <term>` to find modules, `/triage <module>` for overview.",
         "Cross-module operations (`--all` flags) may be slow with this many modules.",
     ]
     if session_id:
+        pad_path = scratchpad_display_path or f".claude/hooks/scratchpads/{session_id}.md"
         lines.extend([
             "", "### Session", "",
             f"Session ID: `{session_id}`",
-            f"Scratchpad: `.claude/hooks/scratchpads/{session_id}.md`",
+            f"Scratchpad: `{pad_path}`",
         ])
     context = "\n".join(lines)
     output = emit_session_start_output(context, session_id, platform)
@@ -156,123 +174,139 @@ def _emit_minimal_fallback(session_id: str, module_count: int, platform: str) ->
 
 def main() -> None:
     global _hook_start_time
-    _hook_start_time = time.monotonic()
+    try:
+        _hook_start_time = time.monotonic()
 
-    stdin_data = _read_hook_input()
-    platform = detect_hook_platform(stdin_data)
+        stdin_data = _read_hook_input()
+        platform = detect_hook_platform(stdin_data)
+        workspace_root, agent_dir = resolve_hook_workspace_and_agent(stdin_data, _AGENT_DIR)
 
-    context_level = _normalize_context_level(
-        stdin_data.get("context_level") if isinstance(stdin_data, dict) else None
-    )
-    if context_level == _DEFAULT_CONTEXT_LEVEL:
         context_level = _normalize_context_level(
-            os.environ.get("DEEPEXTRACT_CONTEXT_LEVEL")
+            stdin_data.get("context_level") if isinstance(stdin_data, dict) else None
         )
-
-    session_id = resolve_session_id(stdin_data)
-
-    scratchpads_dir = _WORKSPACE_ROOT / ".claude" / "hooks" / "scratchpads"
-    os.makedirs(str(scratchpads_dir), exist_ok=True)
-
-    # --- Workspace scanning ---
-    extracted_code_dir = _WORKSPACE_ROOT / "extracted_code"
-    extracted_dbs_dir = _WORKSPACE_ROOT / "extracted_dbs"
-    tracking_db_path = extracted_dbs_dir / "analyzed_files.db"
-    agent_dir = _WORKSPACE_ROOT / ".claude"
-    skills_dir = agent_dir / "skills"
-    agents_dir = agent_dir / "agents"
-    commands_dir = agent_dir / "commands"
-
-    config_threshold = get_config_value("scale.compact_mode_threshold", _DEFAULT_MODULE_THRESHOLD)
-    threshold = int(
-        os.environ.get(
-            "DEEPEXTRACT_MODULE_THRESHOLD",
-            str(config_threshold),
-        )
-    )
-    module_count = _count_modules_fast(extracted_code_dir, tracking_db_path)
-    compact_mode = module_count > threshold
-
-    if _deadline_exceeded():
-        _emit_minimal_fallback(session_id, module_count, platform)
-
-    if compact_mode:
-        modules = _load_module_list_sidecar(tracking_db_path)
-        if modules is None:
-            modules = _scan_modules_from_tracking_db(tracking_db_path)
-            if modules:
-                _save_module_list_sidecar(modules, tracking_db_path)
-        if not modules:
-            modules = scan_modules_from_extraction_report(
-                _WORKSPACE_ROOT / "extraction_report.json"
+        if context_level == _DEFAULT_CONTEXT_LEVEL:
+            context_level = _normalize_context_level(
+                os.environ.get("DEEPEXTRACT_CONTEXT_LEVEL")
             )
-        dbs: list[dict] = []
-        has_tracking = tracking_db_path.exists()
-        module_profiles: dict[str, dict] = {}
-    else:
-        modules = scan_modules(extracted_code_dir)
-        module_profiles = {}
-        if _is_level_enabled(context_level, "full"):
-            module_profiles = scan_module_profiles(extracted_code_dir)
-        dbs, has_tracking = scan_dbs(extracted_dbs_dir)
 
-    if _deadline_exceeded():
-        _emit_minimal_fallback(session_id, len(modules), platform)
+        session_id = resolve_session_id(stdin_data)
+        safe_sid = sanitize_session_id(session_id)
 
-    skills = scan_skills(skills_dir)
-    workspace_rules = scan_workspace_rules(_WORKSPACE_ROOT)
-    skill_registry = _load_skill_registry(skills_dir)
-    agent_registry = _load_agent_registry(agents_dir)
-    command_registry = _load_command_registry(commands_dir)
+        scratchpads_dir = agent_dir / "hooks" / "scratchpads"
+        os.makedirs(str(scratchpads_dir), exist_ok=True)
 
-    cached_results: dict[str, list[dict]] = {}
-    triage_summaries: dict[str, dict] = {}
-    skills_readme_overview: str | None = None
-    commands_readme_overview: str | None = None
-    agents_readme_overview: str | None = None
+        pad_file = scratchpads_dir / f"{safe_sid}.md"
+        try:
+            scratchpad_display_path = str(pad_file.relative_to(workspace_root)).replace("\\", "/")
+        except ValueError:
+            scratchpad_display_path = str(pad_file).replace("\\", "/")
 
-    if not compact_mode and _is_level_enabled(context_level, "standard"):
-        cache_dir = _WORKSPACE_ROOT / ".claude" / "cache"
-        for m in modules:
-            if _deadline_exceeded():
-                break
-            mod_name = m["name"]
-            cached_results[mod_name] = scan_cached_results(cache_dir, mod_name)
+        # --- Workspace scanning ---
+        extracted_code_dir = workspace_root / "extracted_code"
+        extracted_dbs_dir = workspace_root / "extracted_dbs"
+        tracking_db_path = extracted_dbs_dir / "analyzed_files.db"
+        skills_dir = agent_dir / "skills"
+        agents_dir = agent_dir / "agents"
+        commands_dir = agent_dir / "commands"
+        cache_dir = agent_dir / "cache"
+        sidecar_path = (
+            _MODULE_LIST_SIDECAR
+            if _MODULE_LIST_SIDECAR != _DEFAULT_MODULE_LIST_SIDECAR
+            else (cache_dir / "_module_list.json")
+        )
 
-    if _is_level_enabled(context_level, "full"):
-        if not compact_mode:
-            cache_dir = _WORKSPACE_ROOT / ".claude" / "cache"
+        config_threshold = get_config_value("scale.compact_mode_threshold", _DEFAULT_MODULE_THRESHOLD)
+        threshold = int(
+            os.environ.get(
+                "DEEPEXTRACT_MODULE_THRESHOLD",
+                str(config_threshold),
+            )
+        )
+        module_count = _count_modules_fast(extracted_code_dir, tracking_db_path)
+        compact_mode = module_count > threshold
+
+        if _deadline_exceeded():
+            _emit_minimal_fallback(session_id, module_count, platform, scratchpad_display_path)
+
+        if compact_mode:
+            modules = _load_module_list_sidecar(tracking_db_path, sidecar_path)
+            if modules is None:
+                modules = _scan_modules_from_tracking_db(tracking_db_path)
+                if modules:
+                    _save_module_list_sidecar(modules, tracking_db_path, sidecar_path)
+            if not modules:
+                modules = scan_modules_from_extraction_report(
+                    workspace_root / "extraction_report.json"
+                )
+            dbs: list[dict] = []
+            has_tracking = tracking_db_path.exists()
+            module_profiles: dict[str, dict] = {}
+        else:
+            modules = scan_modules(extracted_code_dir)
+            module_profiles = {}
+            if _is_level_enabled(context_level, "full"):
+                module_profiles = scan_module_profiles(extracted_code_dir)
+            dbs, has_tracking = scan_dbs(extracted_dbs_dir)
+
+        if _deadline_exceeded():
+            _emit_minimal_fallback(session_id, len(modules), platform, scratchpad_display_path)
+
+        skills = scan_skills(skills_dir)
+        workspace_rules = scan_workspace_rules(workspace_root, agent_dir)
+        skill_registry = _load_skill_registry(skills_dir)
+        agent_registry = _load_agent_registry(agents_dir)
+        command_registry = _load_command_registry(commands_dir)
+
+        cached_results: dict[str, list[dict]] = {}
+        triage_summaries: dict[str, dict] = {}
+        skills_readme_overview: str | None = None
+        commands_readme_overview: str | None = None
+        agents_readme_overview: str | None = None
+
+        if not compact_mode and _is_level_enabled(context_level, "standard"):
             for m in modules:
                 if _deadline_exceeded():
                     break
                 mod_name = m["name"]
-                triage = load_triage_summary(cache_dir, mod_name)
-                if triage:
-                    triage_summaries[mod_name] = triage
+                cached_results[mod_name] = scan_cached_results(cache_dir, mod_name)
 
-        if not _deadline_exceeded():
-            skills_readme_overview = load_skills_readme_overview(skills_dir)
-            commands_readme_overview = load_commands_readme_overview(commands_dir)
-            agents_readme_overview = load_agents_readme_overview(agents_dir)
+        if _is_level_enabled(context_level, "full"):
+            if not compact_mode:
+                for m in modules:
+                    if _deadline_exceeded():
+                        break
+                    mod_name = m["name"]
+                    triage = load_triage_summary(cache_dir, mod_name)
+                    if triage:
+                        triage_summaries[mod_name] = triage
 
-    context = build_context(
-        modules, dbs, has_tracking, skills, context_level, session_id,
-        compact_mode=compact_mode,
-        skill_registry=skill_registry,
-        agent_registry=agent_registry,
-        command_registry=command_registry,
-        cached_results=cached_results,
-        triage_summaries=triage_summaries,
-        module_profiles=module_profiles,
-        skills_readme_overview=skills_readme_overview,
-        commands_readme_overview=commands_readme_overview,
-        agents_readme_overview=agents_readme_overview,
-        workspace_rules=workspace_rules,
-    )
+            if not _deadline_exceeded():
+                skills_readme_overview = load_skills_readme_overview(skills_dir)
+                commands_readme_overview = load_commands_readme_overview(commands_dir)
+                agents_readme_overview = load_agents_readme_overview(agents_dir)
 
-    output = emit_session_start_output(context, session_id, platform)
-    print(json.dumps(output))
-    sys.exit(0)
+        context = build_context(
+            modules, dbs, has_tracking, skills, context_level, session_id,
+            compact_mode=compact_mode,
+            skill_registry=skill_registry,
+            agent_registry=agent_registry,
+            command_registry=command_registry,
+            cached_results=cached_results,
+            triage_summaries=triage_summaries,
+            module_profiles=module_profiles,
+            skills_readme_overview=skills_readme_overview,
+            commands_readme_overview=commands_readme_overview,
+            agents_readme_overview=agents_readme_overview,
+            workspace_rules=workspace_rules,
+            scratchpad_display_path=scratchpad_display_path,
+            workspace_root=workspace_root,
+        )
+
+        output = emit_session_start_output(context, session_id, platform)
+        print(json.dumps(output))
+        sys.exit(0)
+    except Exception:
+        print(json.dumps({"additionalContext": ""}))
 
 
 if __name__ == "__main__":

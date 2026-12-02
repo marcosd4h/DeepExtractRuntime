@@ -1,0 +1,30 @@
+# openrouter-glm53-flash profile: pinned OpenRouter GLM 5.3 Flash configuration.
+#
+# Usage:
+#   omp --mode rpc --cwd <project_root> \
+#     --session-dir <project_root>/work/omp/transcripts \
+#     --model openrouter/z-ai/glm-5.3-flash \
+#     --config .claude/config/omp/profiles/openrouter-glm53-flash.yml
+#
+# Requires OPENROUTER_API_KEY in the environment or config/secrets.env.
+
+modelRoles:
+  default: openrouter/z-ai/glm-5.3-flash
+  smol: openrouter/z-ai/glm-5.3-flash
+
+defaultThinkingLevel: high
+
+tools:
+  approvalMode: yolo
+
+async:
+  enabled: true
+bash:
+  autoBackground:
+    enabled: true
+
+retry:
+  enabled: true
+  maxRetries: 5
+  baseDelayMs: 500
+  maxDelayMs: 120000

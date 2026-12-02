@@ -54,7 +54,8 @@ def build_index(tracking_db: str | None, *, no_cache: bool = False) -> dict:
         "generated": datetime.now(timezone.utc).isoformat(),
     }
 
-    cache_result(str(resolved), "import_export_index", result)
+    if not no_cache:
+        cache_result(str(resolved), "import_export_index", result)
     return result
 
 

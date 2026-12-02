@@ -42,6 +42,8 @@ from _common import (
 
 from helpers import open_individual_analysis_db, load_function_index_for_db
 from helpers.errors import db_error_handler, safe_parse_args
+from helpers.function_index.index import is_library_function
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.progress import progress_iter
 from helpers.cache import get_cached, cache_result
 from helpers.json_output import emit_json
@@ -115,7 +117,7 @@ def scan_module(
     if app_only:
         function_index = load_function_index_for_db(db_path)
         if function_index:
-            library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+            library_names = {k for k, v in function_index.items() if is_library_function(v)}
 
     with db_error_handler(db_path, "scanning struct fields"):
         with open_individual_analysis_db(db_path) as db:
@@ -148,12 +150,15 @@ def scan_module(
             continue
 
         # Skip library functions when --app-only
-        if library_names and (func.function_name or "") in library_names:
+        if library_names and (
+            (func.function_name or "") in library_names
+            or (func.mangled_name or "") in library_names
+        ):
             continue
 
         sig = func.function_signature_extended or func.function_signature or ""
         param_types = parse_signature_params(sig)
-        if not param_types and func.decompiled_code:
+        if not param_types and has_real_decompiled(func.decompiled_code):
             first_line = func.decompiled_code.split("\n", 1)[0].strip()
             if "(" in first_line:
                 param_types = parse_signature_params(first_line)
@@ -277,7 +282,7 @@ def scan_module(
     }
 
     # Cache only the expensive --all-classes scan
-    if all_classes:
+    if all_classes and not no_cache:
         params = {"all_classes": True, "app_only": app_only}
         cache_result(db_path, "scan_struct_fields", result, params=params)
 

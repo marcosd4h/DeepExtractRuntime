@@ -37,6 +37,7 @@ from _common import (
     require_rpc_index,
 )
 from helpers.errors import safe_parse_args
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.rpc_index import detect_rpc_authn_level, detect_rpc_security_callback
 
 _DEFAULT_DEPTH = 3
@@ -235,7 +236,10 @@ def audit_module(db_path: str, *, depth: int = _DEFAULT_DEPTH) -> tuple[list[Rpc
             module_has_security_callback = False
             module_authn_levels: set[str] = set()
             for func in all_funcs.values():
-                code = func.decompiled_code or ""
+                raw_code = func.decompiled_code or ""
+                code = raw_code if has_real_decompiled(raw_code) else ""
+                if not code:
+                    continue
                 if detect_rpc_security_callback(code):
                     module_has_security_callback = True
                 level = detect_rpc_authn_level(code)

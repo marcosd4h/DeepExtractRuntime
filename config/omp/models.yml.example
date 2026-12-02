@@ -1,0 +1,65 @@
+# DeepExtract omp provider template.
+#
+# Built-in omp providers (`openrouter/*`, `anthropic/*`, `openai/*`, `google/*`,
+# `deepseek/*`, `fireworks/*`) work directly without `models.yml` when the
+# corresponding environment variable (or `config/secrets.env` entry) is set.
+#
+# Use this file only when customizing OpenAI-compatible endpoints or serving
+# local OpenAI-compatible models. Copy to one of these gitignored locations:
+#   <project>/.omp/models.yml
+#   or pass:  bin/deepextract-omp --models-file <path>
+#
+# omp reads custom providers from $PI_CODING_AGENT_DIR/models.yml. The wrapper
+# points PI_CODING_AGENT_DIR at <project>/work/omp/agent when --models-file or
+# <project>/.omp/models.yml is set, and links the validated file there without
+# modifying ~/.omp/agent/models.yml.
+#
+# apiKey MUST be an environment-variable name, never a literal secret value.
+# Rotate keys in the environment or config/secrets.env and start a new process.
+
+providers:
+  openrouter:
+    baseUrl: https://openrouter.ai/api/v1
+    api: openai-completions
+    apiKey: OPENROUTER_API_KEY
+    auth: apiKey
+    models:
+      - id: deepseek/deepseek-v4.1-flash
+        name: DeepSeek V4.1 Flash
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        contextWindow: 1048576
+        maxTokens: 32768
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        compat:
+          supportsReasoningEffort: true
+      - id: z-ai/glm-5.3-flash
+        name: GLM 5.3 Flash
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        contextWindow: 1048576
+        maxTokens: 32768
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        compat:
+          supportsReasoningEffort: true
+
+  # Local OpenAI-compatible endpoint (vLLM, SGLang, llama.cpp, LM Studio).
+  # Select with --model local/qwen-coder once served at baseUrl.
+  local:
+    baseUrl: http://127.0.0.1:8000/v1
+    api: openai-completions
+    auth: none
+    models:
+      - id: qwen-coder
+        name: Local OpenAI-compatible coder
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        contextWindow: 32768
+        maxTokens: 8192
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+        compat:
+          supportsReasoningEffort: true
+          maxTokensField: max_tokens

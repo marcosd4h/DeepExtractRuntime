@@ -10,8 +10,11 @@ that maps every extracted function to its generated `.cpp` file(s) and metadata.
 ```json
 {
   "<function_name>": {
+    "address": "0x180009140",
     "files": ["string", ...],
+    "asm_files": ["string", ...],
     "library": "WIL | STL | WRL | CRT | ETW/TraceLogging | null",
+    "is_flirt_lib": false,
     "function_id": 123,
     "has_decompiled": true,
     "has_assembly": true
@@ -19,19 +22,20 @@ that maps every extracted function to its generated `.cpp` file(s) and metadata.
 }
 ```
 
-> **Legacy format**: Older extraction outputs use `"file": "string | null"` instead
-> of `"files"`. The helper API (`get_files()`, `get_primary_file()`) handles both
-> transparently.
+> **Legacy format**: Older extraction outputs use `"file": "string | null"` (or `"asm_file"`) instead of `"files"` / `"asm_files"`. The helper API (`get_files()`, `get_primary_file()`, `get_asm_files()`, `get_primary_asm_file()`) handles both transparently.
 
 ### Field Reference
 
 | Field | Type | Description |
 |-------|------|-------------|
 | `function_name` (key) | string | Extracted function name matching `functions.function_name` in the DB. Includes C++ class methods (`Class::Method`), thunks, and demangled names. |
-| `files` | list of strings | The `.cpp` filename(s) containing the function, located in the same directory as the index. Empty list (`[]`) when decompilation failed. Most functions appear in a single file (one-element list). |
-| `library` | string or null | Library boilerplate tag (see Library Tag Detection below). `null` = application code. |
-| `function_id` | int | Primary key from `functions.function_id` in the analysis database. Stable across queries. |
-| `has_decompiled` | bool | `true` if Hex-Rays decompiled output was available and emitted to a `.cpp` file. |
+| `address` | string or null | Hex start EA (`"0x..."`) on Schema v3/v4 extractions (`null` or absent on v1/v2). |
+| `files` | list of strings | The `.cpp` filename(s) containing the function, located in the same directory as the index. Empty list (`[]`) when decompilation failed. |
+| `asm_files` | list of strings | (**v0.9.16**) Generated `.asm` filename(s) containing the function's disassembly when `--generate-asm` is enabled. |
+| `library` | string or null | Library boilerplate tag (see Library Tag Detection below). `null` when no name-pattern matches. |
+| `is_flirt_lib` | bool | (**v0.9.16**) `true` when IDA's `FUNC_LIB` flag (`function_flags & 4`) marks a FLIRT static library routine. `get_library_tag(entry)` synthesizes `"FLIRT_LIB"` when `library is None and is_flirt_lib`. |
+| `function_id` | int | Primary key from `functions.function_id` in the analysis database. Overwritten with the DB-authoritative ID during `lookup_function()`. |
+| `has_decompiled` | bool | `true` if Hex-Rays decompiled output passing `has_real_decompiled()` was emitted to a `.cpp` file. |
 | `has_assembly` | bool | `true` if `functions.assembly_code` was stored for this function. |
 
 ### Examples
@@ -237,7 +241,8 @@ resolve_module_dir("appinfo_dll")   # also works
 | `--library` | string | Filter to one library tag (WIL, STL, etc.) |
 | `--by-file` | flag | Group output by `.cpp` file |
 | `--file` | string | Show functions in a specific `.cpp` file |
-| `--stats` | flag | Statistics only (counts, breakdown) |
+| `--stats` | flag | Statistics only (counts, breakdown, `flirt_lib_count`) |
+| `--workspace-root` | path | Extraction root. Required for a detached tree |
 | `--json` | flag | JSON output |
 
 ### resolve_function_file.py
@@ -268,6 +273,10 @@ Available via `from helpers import ...` or `from helpers.function_index import .
 | `lookup_db_function_id(db, name)` | `int` or `None` | Unique analysis-DB id, or `None` when 0 or >1 matches |
 | `apply_db_function_ids(entries, workspace_root=)` | `None` | Overwrite entry IDs from the module DB (ignores entry `db_path`) |
 | `resolve_function_file(name, mod?, workspace_root=)` | `Path` or `None` | Resolve function name to absolute .cpp path |
+| `resolve_asm_file(name, mod?, workspace_root=)` | `Path` or `None` | Resolve function name to absolute .asm path |
+| `get_asm_files(entry)` / `get_primary_asm_file(entry)` | `list[str]` / `str\|None` | Read `.asm` files (`asm_files` or legacy `asm_file`) |
+| `get_address(entry)` | `str` or `None` | Return v3/v4 hex start EA (`"0x..."`) |
+| `is_flirt_lib(entry)` | `bool` | True when `entry.get("is_flirt_lib")` is set |
 | `resolve_module_dir(mod, workspace_root=)` | `Path` or `None` | Module name to its extracted_code/ directory |
 | `function_index_path(mod, workspace_root=)` | `Path` or `None` | Absolute path to a module's function_index.json |
 | `list_extracted_modules(workspace_root=)` | `list[str]` | All module folders containing function_index.json |

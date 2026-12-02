@@ -194,7 +194,8 @@ class CallGraph:
 
         graph._ingest_functions(functions, parse_json_safe)
 
-        cache_result(db_path, "call_graph", graph._to_cacheable())
+        if not no_cache:
+            cache_result(db_path, "call_graph", graph._to_cacheable())
         return graph
 
     @classmethod

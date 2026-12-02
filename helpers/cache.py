@@ -457,12 +457,23 @@ def cache_stats(module: str | None = None) -> dict[str, Any]:
     return stats
 
 
-def evict_stale(max_age_hours: int | None = None) -> dict[str, int]:
+def evict_stale(
+    max_age_hours: int | None = None,
+    *,
+    cache_root: Path | None = None,
+) -> dict[str, int]:
     """Remove expired cache entries from disk.
 
     Uses file mtime as a proxy for creation time (the atomic-write in
     ``cache_result`` sets mtime at write time) to avoid reading and
     parsing every cache file.
+
+    Parameters
+    ----------
+    max_age_hours:
+        Maximum cache entry age in hours (``0`` disables expiration).
+    cache_root:
+        Optional explicit cache root directory; defaults to ``_CACHE_ROOT``.
 
     Returns ``{"evicted": N, "kept": M}``.
     """
@@ -471,7 +482,8 @@ def evict_stale(max_age_hours: int | None = None) -> dict[str, int]:
     if max_age_hours is None:
         max_age_hours = get_config_value("cache.max_age_hours", 24)
 
-    if not _CACHE_ROOT.exists():
+    root = Path(cache_root) if cache_root is not None else _CACHE_ROOT
+    if not root.exists():
         return {"evicted": 0, "kept": 0}
 
     evicted = 0
@@ -479,7 +491,7 @@ def evict_stale(max_age_hours: int | None = None) -> dict[str, int]:
     max_age_seconds = max_age_hours * 3600
     now = time.time()
 
-    for mod_dir in _CACHE_ROOT.iterdir():
+    for mod_dir in root.iterdir():
         if not mod_dir.is_dir():
             continue
         for cache_file in list(mod_dir.iterdir()):

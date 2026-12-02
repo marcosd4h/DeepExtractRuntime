@@ -66,6 +66,8 @@ from helpers import (
 )
 from helpers.cache import get_cached, cache_result
 from helpers.errors import db_error_handler
+from helpers.function_index.index import is_library_function
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
 
 
@@ -92,7 +94,7 @@ def collect_class_methods(db_path: str, class_name: str, no_cache: bool = False)
     library_names = set()
     decompiled_names = set()
     if function_index:
-        library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+        library_names = {k for k, v in function_index.items() if is_library_function(v)}
         decompiled_names = set(filter_decompiled(function_index, decompiled=True).keys())
 
     # Find methods by mangled name
@@ -135,7 +137,8 @@ def collect_class_methods(db_path: str, class_name: str, no_cache: bool = False)
         "functions": [_func_summary(f, function_index=function_index) for f in methods],
         "dependency_order": dep_order,
     }
-    cache_result(db_path, "collect_class_methods", result, params=cache_params)
+    if not no_cache:
+        cache_result(db_path, "collect_class_methods", result, params=cache_params)
     return result
 
 
@@ -167,7 +170,7 @@ def collect_call_chain(
             # Load function_index for library filtering
             library_names = set()
             if skip_library and function_index:
-                library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+                library_names = {k for k, v in function_index.items() if is_library_function(v)}
 
             # BFS through internal calls
             collected: dict[int, object] = {start_func.function_id: start_func}
@@ -326,7 +329,7 @@ def list_classes(db_path: str, skip_library: bool = False) -> dict:
     function_index = load_function_index_for_db(db_path)
     library_names: set[str] = set()
     if skip_library and function_index:
-        library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+        library_names = {k for k, v in function_index.items() if is_library_function(v)}
 
     class_counter: Counter[str] = Counter()
     for func in all_funcs:
@@ -381,12 +384,7 @@ def _func_summary(func, depth=None, function_index=None) -> dict:
         if entry and "has_decompiled" in entry:
             has_code = bool(entry.get("has_decompiled"))
     if has_code is None:
-        has_code = bool(
-            func.decompiled_code
-            and func.decompiled_code.strip()
-            and "Decompiler not available" not in func.decompiled_code
-            and "Decompilation failed" not in func.decompiled_code
-        )
+        has_code = has_real_decompiled(func.decompiled_code)
     role = None
     if func.mangled_name:
         parsed = parse_class_from_mangled(func.mangled_name)
@@ -530,6 +528,7 @@ def main() -> None:
     parser.add_argument("--depth", type=int, default=3, help="Max call depth for chain/export modes (default: 3)")
     parser.add_argument("--json", action="store_true", help="Output as JSON (for piping)")
     parser.add_argument("--skip-library", action="store_true", help="Skip library-tagged functions (from function_index)")
+    parser.add_argument("--no-cache", action="store_true", help="Bypass result cache")
     args = safe_parse_args(parser)
 
     db_path = resolve_db_path(args.db_path)
@@ -544,7 +543,7 @@ def main() -> None:
             return
 
         if args.class_name:
-            result = collect_class_methods(db_path, args.class_name)
+            result = collect_class_methods(db_path, args.class_name, no_cache=args.no_cache)
         elif args.chain_func or args.function_id:
             result = collect_call_chain(
                 db_path,

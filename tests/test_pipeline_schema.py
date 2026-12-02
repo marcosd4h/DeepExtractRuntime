@@ -23,6 +23,7 @@ from helpers.validation import ValidationResult
 
 
 def _write_pipeline(tmp_path: Path, text: str) -> Path:
+    pytest.importorskip("yaml")
     path = tmp_path / "pipeline.yaml"
     path.write_text(textwrap.dedent(text).strip() + "\n", encoding="utf-8")
     return path

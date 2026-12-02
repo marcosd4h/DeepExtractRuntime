@@ -119,8 +119,11 @@ Complete dossier as a JSON object:
     "local_vars_size": 288,
     "args_size": 40,
     "saved_regs_size": 8,
+    "has_gs_cookie": true,
+    "canary_evidence": "structural_gs_cookie",
     "has_exception_handler": false,
     "frame_pointer_present": false,
+    "switch_count": 0,
     "string_count": 5,
     "strings_sample": ["Error: %s", "\\Registry\\Machine\\SOFTWARE\\..."],
     "string_categories": { "url": ["http://..."], "registry_key": ["HKLM\\..."] }
@@ -149,7 +152,9 @@ Complete dossier as a JSON object:
   "data_quality": {
     "has_issues": false,
     "analysis_errors": [],
-    "error_count": 0
+    "error_count": 0,
+    "analysis_warnings": [],
+    "warning_count": 0
   }
 }
 ```

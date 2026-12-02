@@ -31,11 +31,15 @@ from helpers.config import get_config_value  # noqa: E402
 from helpers.cleanup_workspace import cleanup_workspace  # noqa: E402
 from helpers.errors import log_warning  # noqa: E402
 from helpers.progress import status_message  # noqa: E402
-from helpers.session_utils import read_hook_input  # noqa: E402
+from helpers.session_utils import (  # noqa: E402
+    read_hook_input,
+    resolve_hook_workspace_and_agent,
+)
 
 
 def main() -> None:
-    _input = read_hook_input()
+    stdin_data = read_hook_input()
+    workspace_root, agent_dir = resolve_hook_workspace_and_agent(stdin_data, _AGENT_DIR)
 
     hours = float(get_config_value("hooks.workspace_cleanup_age_hours", 48))
     older_than_days = max(1, math.ceil(hours / 24))
@@ -44,7 +48,8 @@ def main() -> None:
         result = cleanup_workspace(
             older_than_days=older_than_days,
             dry_run=False,
-            workspace_root=_WORKSPACE_ROOT,
+            workspace_root=workspace_root,
+            agent_dir=agent_dir,
         )
         total = result["runs_deleted"] + result["states_deleted"] + result.get("cache_evicted", 0)
         if total > 0:

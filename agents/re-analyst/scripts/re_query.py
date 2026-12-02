@@ -50,6 +50,7 @@ from _common import (  # noqa: E402
     search_functions_by_pattern,
 )
 from helpers.errors import ErrorCode, db_error_handler, log_warning, safe_parse_args  # noqa: E402
+from helpers.individual_analysis_db.records import has_real_decompiled  # noqa: E402
 from helpers.json_output import emit_json, emit_json_list  # noqa: E402
 from helpers.script_runner import get_workspace_args  # noqa: E402
 from helpers.validation import validate_function_id  # noqa: E402
@@ -275,7 +276,7 @@ def function_with_context(
             "module": fi.file_name if fi else "(unknown)",
         },
         "classification": classification,
-        "decompiled_code": func.decompiled_code,
+        "decompiled_code": func.decompiled_code if has_real_decompiled(func.decompiled_code) else None,
         "assembly_code": func.assembly_code,
         "outbound_calls": outbound_classified,
         "inbound_callers": [
@@ -362,7 +363,7 @@ def function_with_context(
             fid = f" [ID={c['function_id']}]" if c["function_id"] else ""
             print(f"  <- {c['function_name']}{fid}")
 
-    if data["decompiled_code"] and data["decompiled_code"].strip():
+    if has_real_decompiled(data["decompiled_code"]):
         code = data["decompiled_code"]
         lines = code.splitlines()
         print(f"\n{'=' * 60}")
@@ -406,7 +407,7 @@ def class_listing(db_path: str, class_name: str, as_json: bool = False) -> None:
             "function_id": f.function_id,
             "function_name": f.function_name,
             "function_signature": f.function_signature,
-            "has_decompiled": bool(f.decompiled_code and f.decompiled_code.strip()),
+            "has_decompiled": has_real_decompiled(f.decompiled_code),
         }
         if classify_func:
             try:
@@ -562,7 +563,7 @@ def search_functions(db_path: str, pattern: str, as_json: bool = False) -> None:
             "function_id": f.function_id,
             "function_name": f.function_name,
             "function_signature": f.function_signature,
-            "has_decompiled": bool(f.decompiled_code and f.decompiled_code.strip()),
+            "has_decompiled": has_real_decompiled(f.decompiled_code),
         }
         if classify_func:
             try:

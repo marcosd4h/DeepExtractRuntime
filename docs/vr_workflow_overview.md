@@ -36,7 +36,7 @@ DeepExtract is an AI-driven analysis runtime that operates on IDA Pro extraction
 | `.claude/agents/` | Subagent definitions, entry scripts, and `registry.json` |
 | `.claude/commands/` | Slash command definitions (`.md` files) |
 | `.claude/hooks/` | Lifecycle hooks (session start, grind-loop stop, session-end cleanup) |
-| `.claude/rules/` | Behavioral conventions (`.mdc` files, symlinked from `.cursor/rules/`) |
+| `.claude/rules/` | Behavioral conventions (`.md` files, mirrored to `.cursor/rules/*.mdc` for Cursor) |
 | `.claude/cache/` | Cached skill-script results (24h TTL, DB mtime validated) |
 | `.claude/workspace/` | Run directories for multi-step workflow handoff |
 | `.claude/config/` | `defaults.json` -- classification weights, thresholds, timeouts; pipeline YAMLs |
@@ -62,7 +62,7 @@ DeepExtract is an AI-driven analysis runtime that operates on IDA Pro extraction
 │  Helpers (59)           Shared Python library                │
 │  individual_analysis_db  callgraph  api_taxonomy  errors     │
 │  taint_helpers  findings_store  sddl_parser  ...             │
-│  Hooks (3 events) + Rules (11 .mdc files)                    │
+│  Hooks (3 events) + Rules (11 .md / .mdc files)             │
 ├─────────────────────────────────────────────────────────────┤
 │  Data Layer             SQLite DBs + Decompiled .cpp files   │
 │  extracted_dbs/*.db     extracted_code/{module}/*.cpp        │
@@ -282,7 +282,7 @@ Canonical patterns for invoking skill scripts from agents and commands.
 
 **Function targeting:** All function-targeting scripts accept `--function <name>` (preferred) or a bare positional name. Use `--id <N>` for ID-based lookup.
 
-**Common mistakes:** Never use `2>/dev/null` (hides structured error JSON), never pipe `--json` through `python -c` (output is already complete), never merge stderr into stdout with `2>&1` (breaks JSON parsing). See the `script-invocation-guide.mdc` rule for the full common-mistakes table.
+**Common mistakes:** Never use `2>/dev/null` (hides structured error JSON), never pipe `--json` through `python -c` (output is already complete), never merge stderr into stdout with `2>&1` (breaks JSON parsing). See the [`script-invocation-guide.md`](../rules/script-invocation-guide.md) rule (mirrored at `.cursor/rules/script-invocation-guide.mdc`) for the full common-mistakes table.
 
 ### 2.8 Call Discovery Convention
 

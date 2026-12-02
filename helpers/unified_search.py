@@ -86,12 +86,20 @@ from helpers.errors import ErrorCode, emit_error, log_warning, safe_parse_args  
 from helpers.json_output import emit_json  # noqa: E402
 from helpers.progress import status_message  # noqa: E402
 from helpers.individual_analysis_db import open_individual_analysis_db, parse_json_safe, escape_like, LIKE_ESCAPE  # noqa: E402
+from helpers.individual_analysis_db.records import (  # noqa: E402
+    has_real_decompiled,
+    parse_vtable_context_classes,
+)
 from helpers.function_index import (  # noqa: E402
     get_function_id,
     has_assembly,
     has_decompiled,
     load_function_index_for_db,
     search_index,
+)
+from helpers.function_index.index import (  # noqa: E402
+    get_library_tag,
+    is_library_function,
 )
 
 ALL_DIMENSIONS = ("name", "signature", "string", "api", "dangerous", "class", "export", "import")
@@ -432,7 +440,7 @@ def _search_names(db, function_index: Optional[dict], query: str,
             if fid is None:
                 continue
             _, mq = _match(fname, query, mode, fuzzy_threshold=fuzzy_threshold)
-            is_app = entry.get("library") is None
+            is_app = not is_library_function(entry)
             has_dec = has_decompiled(entry)
             score = _score_result(mq, is_app_code=is_app,
                                   has_decompiled_code=has_dec)
@@ -440,7 +448,7 @@ def _search_names(db, function_index: Optional[dict], query: str,
                          relevance_score=score,
                          has_decompiled=has_dec,
                          has_assembly=has_assembly(entry),
-                         library=entry.get("library"))
+                         library=get_library_tag(entry))
             found_ids.add(fid)
             if len(found_ids) >= limit:
                 return
@@ -466,11 +474,12 @@ def _search_names(db, function_index: Optional[dict], query: str,
                                  fuzzy_threshold=fuzzy_threshold)
             if not matched:
                 continue
+            has_dec = has_real_decompiled(func.decompiled_code)
             score = _score_result(mq,
-                                  has_decompiled_code=bool(func.decompiled_code))
+                                  has_decompiled_code=has_dec)
             results.add("name", func.function_id, fname or "(unnamed)", ctx,
                          relevance_score=score,
-                         has_decompiled=bool(func.decompiled_code),
+                         has_decompiled=has_dec,
                          has_assembly=bool(func.assembly_code))
             found_ids.add(func.function_id)
             if len(found_ids) >= limit:
@@ -699,7 +708,10 @@ def _search_classes(db, query: str, results: UnifiedSearchResults, limit: int,
     # Search vtable contexts for class names
     remaining = limit - len(found_ids)
     if remaining > 0:
-        where, params = _build_json_prefilter("vtable_contexts", query, mode)
+        where, params = _build_json_prefilter(
+            "vtable_contexts", query, mode,
+            extra_excludes="vtable_contexts NOT LIKE '[]%'",
+        )
         sql_vtable = (
             f"SELECT function_id, function_name, vtable_contexts "
             f"FROM functions WHERE {where}"
@@ -865,21 +877,12 @@ def _extract_classes_from_vtable(
 ) -> list[str]:
     """Extract matching class names from parsed vtable_contexts JSON."""
     classes: list[str] = []
-
-    def _check(class_name: str) -> None:
-        if not class_name:
-            return
+    raw_vtables = [vtables] if isinstance(vtables, dict) else vtables
+    for class_name in parse_vtable_context_classes(raw_vtables):
         hit, _ = _match(class_name, query, mode,
                         fuzzy_threshold=fuzzy_threshold)
-        if hit:
+        if hit and class_name not in classes:
             classes.append(class_name)
-
-    if isinstance(vtables, list):
-        for vt in vtables:
-            if isinstance(vt, dict):
-                _check(vt.get("class_name") or vt.get("class") or "")
-    elif isinstance(vtables, dict):
-        _check(vtables.get("class_name") or vtables.get("class") or "")
     return classes
 
 

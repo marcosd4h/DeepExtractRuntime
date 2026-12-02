@@ -8,7 +8,8 @@ in 5 minutes with the extracted output from your analyzed binaries.
 DeepExtractIDA extracts decompiled code and metadata from Windows PE binaries
 using IDA Pro. The `.claude` directory provides the Agent Analysis Runtime
 built on top of that extracted data: specialized agents, analysis skills,
-slash commands, and a shared helper library.
+slash commands, lifecycle hooks, and a shared helper library supporting Claude
+Code, Cursor, Codex (`AGENTS.md` / `CLAUDE.md`), and [oh-my-pi (`omp`)](omp.md).
 
 ## Getting Started (5 Minutes)
 
@@ -76,8 +77,8 @@ this workspace contains extracted data for:
 
 Each module has:
 
-- **Extracted code** in `extracted_code/<module>/` (`.cpp` files, `file_info.json`, `function_index.json`)
-- **Analysis database** in `extracted_dbs/<module>_<hash>.db` (SQLite with functions, xrefs, strings, loops)
+- **Extracted code** in `extracted_code/<module>/` (`.cpp` and optional `.asm` files, `file_info.json`, `function_index.json`, `module_profile.json`)
+- **Analysis database** in `extracted_dbs/<module>_<hash>.db` (read-only Schema v1–v4 SQLite database with functions, xrefs, imports, globals, compressed segments, strings, stack frames, and loops)
 
 ## Common Workflows
 
@@ -182,6 +183,7 @@ use cached results. Use `/cache-manage` to see cache status.
 
 - `docs/architecture.md` -- Full system design, agent/skill/helper inventory
 - `docs/integration_guide.md` -- End-to-end data flow walkthrough (how `/triage` works)
+- `docs/omp.md` -- Running interactive, print, and JSON-RPC sessions with `oh-my-pi` (`omp`)
 - `docs/performance_guide.md` -- Optimizing analysis for large modules (1000+ functions)
 - `docs/troubleshooting.md` -- Detailed debugging guides
 - `docs/helper_api_reference.md` -- Shared helper library API reference

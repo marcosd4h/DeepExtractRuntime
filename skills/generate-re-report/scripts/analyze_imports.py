@@ -116,7 +116,8 @@ def analyze_imports(db_path: str, *, no_cache: bool = False) -> dict:
         "import_modules": sorted(module_info, key=lambda x: -x["function_count"]),
     }
 
-    cache_result(db_path, "analyze_imports_v3", result)
+    if not no_cache:
+        cache_result(db_path, "analyze_imports_v3", result)
     return result
 
 

@@ -24,15 +24,18 @@ Output directory resolution:
 
 ## JSON Format (`function_index.json`)
 
-The index maps each function name to the generated `.cpp` file(s) containing it, plus lightweight metadata (`function_id`, decompilation/assembly availability, and optional library tag).
+The index maps each function name to the generated `.cpp` and `.asm` file(s) containing it, plus lightweight metadata (`address`, `function_id`, decompilation/assembly availability, FLIRT library flag, and optional library tag).
 
 ### JSON Schema
 
 ```json
 {
   "<function_name>": {
+    "address": "0x180009140",
     "files": ["string", ...],
+    "asm_files": ["string", ...],
     "library": "WIL | STL | WRL | CRT | ETW/TraceLogging | null",
+    "is_flirt_lib": false,
     "function_id": 123,
     "has_decompiled": true,
     "has_assembly": true
@@ -43,58 +46,63 @@ The index maps each function name to the generated `.cpp` file(s) containing it,
 ### Field Details
 
 - **`function_name` (object key)**: The extracted function name, matching `functions.function_name` from the analysis database. This includes C++ class methods (`Class::Method`), thunks, and demangled names when available.
-- **`files`**: List of generated `.cpp` filenames containing the function. Files are located in the same directory as the index. Most functions appear in a single file (one-element list). Functions with the same demangled name across different grouping boundaries appear in multiple files. The list is empty (`[]`) when decompilation failed and no C++ output file exists.
-- **`library`**: Optional tag for known library/runtime boilerplate. Values:
+- **`address`**: Hex start EA string (e.g., `"0x180009140"`) on Schema v3/v4 extractions (`null` or absent on v1/v2 indexes). Read via `get_address(entry)`.
+- **`files`**: List of generated `.cpp` filenames containing the function. Files are located in the same directory as the index. Most functions appear in a single file (one-element list). Functions with the same demangled name across different grouping boundaries appear in multiple files. The list is empty (`[]`) when decompilation failed and no C++ output file exists. Read via `get_files(entry)`, `get_primary_file(entry)`, or `resolve_function_file(function_name, module_name, workspace_root=...)`.
+- **`asm_files`**: (**v0.9.16**) List of generated `.asm` filenames containing the function's disassembly when `--generate-asm` is enabled (e.g., `["adhsvc_dll_standalone_group_3.asm"]` or `["adhsvc_dll_library_group_2.asm"]`; empty `[]` or absent when `--generate-asm` was disabled). Legacy indexes may store singular `asm_file`; runtime helpers `get_asm_files(entry)`, `get_primary_asm_file(entry)`, and `resolve_asm_file(function_name, module_name, workspace_root=...)` handle both `asm_files` and `asm_file`.
+- **`library`**: Optional tag for known library/runtime boilerplate matched by name/mangled pattern:
   - `WIL` — Windows Implementation Library (`wil::`, `wistd::`, or mangled `@wil@@`, `@wistd@@`)
   - `STL` — C++ standard library (`std::`, `stdext::`, or mangled `@std@@`, `@stdext@@`)
   - `WRL` — Windows Runtime C++ Template Library (`Microsoft::WRL::`)
   - `CRT` — C/C++ runtime support (`__scrt_`, `__acrt_`, `_CRT_`)
   - `ETW/TraceLogging` — TraceLogging and ETW helpers (`_tlgWrite`, `TraceLoggingCorrelationVector::`)
-  - `null` — No library match (treat as application code)
-- **`function_id`**: Integer primary key from `functions.function_id`. On v3-fresh DBs this is a sequential id (`1..N`) and is **not** a start address; use `FunctionRecord.start_address` / `function_address` for the EA. On v1, `function_id` **is** the start EA.
+  - `null` — No name-pattern library match (check `is_flirt_lib` as well; see `FLIRT_LIB` below)
+- **`is_flirt_lib`**: (**v0.9.16**) Boolean flag (`true` when IDA's `FUNC_LIB` flag (`function_flags & 4`) marks the function as a FLIRT-identified static library routine, even when `library` is `null`).
+- **Virtual `"FLIRT_LIB"` tag (`LIBRARY_TAGS`)**: Runtime helpers in `helpers.function_index` include `"FLIRT_LIB"` in `LIBRARY_TAGS`. `get_library_tag(entry)` returns `entry["library"]` when non-null, or synthesizes `"FLIRT_LIB"` when `is_flirt_lib(entry)` is `true`. Consequently, `is_library_function(entry)`, `is_application_function(entry)`, `filter_by_library(..., app_only=True)`, and `filter_application_functions()` automatically exclude FLIRT library functions alongside `WIL`/`STL`/`WRL`/`CRT`/`ETW/TraceLogging`.
+- **`function_id`**: Integer primary key from `functions.function_id`. On v3/v4-fresh DBs this is a sequential id (`1..N`) and is **not** a start address; use `address` or `FunctionRecord.start_address` / `function_address` for the EA. On v1, `function_id` **is** the start EA.
 - **Lookup vs index `function_id`:** The on-disk index value can be stale after a re-extract. `lookup_function.py`, `lookup_function()`, and `apply_db_function_ids()` overwrite `function_id` with the **DB-authoritative** id from the analysis database (or `null` when the name is missing or ambiguous). After a name hit, extract with `extract_function_data.py <db_path> --id <N> --json`. Do not treat the raw index id as ground truth. `apply_db_function_ids` resolves the module DB itself and does not read `db_path` off index entries.
-- **`has_decompiled`**: Boolean flag. `true` means valid decompiled output was available and the function was emitted to a `.cpp` file; `false` means decompilation failed or was unavailable.
+- **`has_decompiled`**: Boolean flag. `true` means valid decompiled output passing `has_real_decompiled()` was available and the function was emitted to a `.cpp` file; `false` means decompilation failed (`DECOMPILATION_FAILURE_EXACT` / `DECOMPILATION_FAILURE_PREFIX`) or was unavailable.
 - **`has_assembly`**: Boolean flag. `true` means `functions.assembly_code` was present for this function; `false` means no assembly listing was stored.
 
 ### Examples
 
 ```json
 {
-  "IsFamilyProvisioned": {
-    "files": ["appinfo_dll_standalone_group_50.cpp"],
+  "ADH_ENGINE_HANDLE_rundown": {
+    "address": "0x180009140",
+    "files": ["adhsvc_dll_standalone_group_1.cpp"],
+    "asm_files": ["adhsvc_dll_standalone_group_3.asm"],
     "library": null,
-    "function_id": 861,
+    "is_flirt_lib": false,
+    "function_id": 200,
     "has_decompiled": true,
     "has_assembly": true
   },
-  "CSyncMLDPU::AppendAlertStatus": {
-    "files": ["coredpus_dll_CSyncMLDPU_group_1.cpp"],
+  "ATL::CAutoVectorPtr<ushort>::~CAutoVectorPtr<ushort>": {
+    "address": "0x18000AE88",
+    "files": ["adhsvc_dll_ATL_group_2.cpp"],
+    "asm_files": ["adhsvc_dll_library_group_2.asm"],
     "library": null,
-    "function_id": 1732,
-    "has_decompiled": true,
-    "has_assembly": true
-  },
-  "ClientBase::CreateInstallRequest": {
-    "files": [
-      "AppXDeploymentClient_dll_Windows_group_32.cpp",
-      "AppXDeploymentClient_dll_Windows_group_33.cpp",
-      "AppXDeploymentClient_dll_Windows_group_34.cpp"
-    ],
-    "library": null,
-    "function_id": 4201,
+    "is_flirt_lib": true,
+    "function_id": 255,
     "has_decompiled": true,
     "has_assembly": true
   },
   "wil::details_abi::ProcessLocalStorageData<...>::MakeAndInitialize": {
+    "address": "0x1800024C0",
     "files": ["appinfo_dll_standalone_group_1.cpp"],
+    "asm_files": ["appinfo_dll_standalone_group_1.asm"],
     "library": "WIL",
+    "is_flirt_lib": false,
     "function_id": 37,
     "has_decompiled": true,
     "has_assembly": true
   },
   "SomeFailedFunc": {
+    "address": "0x18000F100",
     "files": [],
+    "asm_files": ["adhsvc_dll_standalone_group_4.asm"],
     "library": null,
+    "is_flirt_lib": false,
     "function_id": 42,
     "has_decompiled": false,
     "has_assembly": true

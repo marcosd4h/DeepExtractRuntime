@@ -33,8 +33,8 @@ Individual analysis DBs in `extracted_dbs/` contain per-function data:
 
 - `assembly_code` -- sole evidence source: exact offsets/sizes from x64 instructions
 - `mangled_name` -- decode class names, namespaces, inheritance
-- `vtable_contexts` -- reconstructed class skeletons with virtual method tables
-- `function_signature` / `function_signature_extended` -- parameter types
+- `vtable_contexts` -- MSVC RTTI vtable metadata (`rtti_vtable`: `class_name`, `base_classes`, `slot_count`) and ISO C++ / MSVC ABI-validated class skeletons (`parse_vtable_context_classes`)
+- `function_signature` / `function_signature_extended` -- parameter types (skipping FLIRT `FLIRT_LIB` boilerplate and Hex-Rays failure sentinels via `has_real_decompiled()`)
 
 ### Generated Code (secondary)
 
@@ -217,7 +217,7 @@ python .claude/skills/reconstruct-types/scripts/generate_header.py <db_path> --a
 
 Type reconstruction improves as more functions are analyzed:
 
-1. Lift a function using the [code-lifting](../code-lifting/SKILL.md) skill
+1. Lift a function using the [batch-lift](../batch-lift/SKILL.md) skill
 2. During lifting, discover new field usages or correct existing ones
 3. Update the header file with improved names and types
 4. Re-lift with the updated types for cleaner output

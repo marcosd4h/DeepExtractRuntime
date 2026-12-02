@@ -55,6 +55,8 @@ from .db_paths import (
     workspace_root_from_tracking_db,
 )
 from .errors import log_warning
+from .individual_analysis_db.db import _parse_ea
+from .individual_analysis_db.records import is_json_sentinel_dict
 
 _log = logging.getLogger(__name__)
 
@@ -90,6 +92,7 @@ class ImportEntry:
     function_name: str
     is_delay_loaded: bool
     ordinal: int
+    iat_ea: Optional[int] = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -107,7 +110,7 @@ def _parse_exports_list(
         return []
     entries: list[ExportEntry] = []
     for exp in raw:
-        if not isinstance(exp, dict):
+        if not isinstance(exp, dict) or is_json_sentinel_dict(exp):
             continue
         name = exp.get("function_name", exp.get("name", ""))
         if not name:
@@ -129,23 +132,35 @@ def _parse_imports_list(
         return []
     entries: list[ImportEntry] = []
     for mod_entry in raw:
-        if not isinstance(mod_entry, dict):
+        if not isinstance(mod_entry, dict) or is_json_sentinel_dict(mod_entry):
             continue
-        src_module = mod_entry.get("module_name", mod_entry.get("name", ""))
+        src_module = (
+            mod_entry.get("module_name")
+            or mod_entry.get("resolved_module")
+            or mod_entry.get("name", "")
+        )
         functions = mod_entry.get("functions", [])
         if not isinstance(functions, list) or not src_module:
             continue
         for func in functions:
-            if not isinstance(func, dict):
+            if not isinstance(func, dict) or is_json_sentinel_dict(func):
                 continue
             fn = func.get("function_name", func.get("name", ""))
             if not fn:
                 continue
+            raw_ea = (
+                func.get("iat_ea")
+                if func.get("iat_ea") is not None
+                else func.get("address")
+            )
+            ordinal = func.get("ordinal")
             entries.append(ImportEntry(
-                importing_module=file_name, source_module=src_module,
+                importing_module=file_name,
+                source_module=src_module,
                 function_name=fn,
-                is_delay_loaded=func.get("is_delay_loaded", False),
-                ordinal=func.get("ordinal", 0),
+                is_delay_loaded=bool(func.get("is_delay_loaded", False)),
+                ordinal=int(ordinal) if ordinal is not None else 0,
+                iat_ea=_parse_ea(raw_ea),
             ))
     return entries
 
@@ -299,6 +314,7 @@ class ImportExportIndex:
                     function_name=fn,
                     is_delay_loaded=bool(row.get("is_delay_loaded")),
                     ordinal=int(ordinal) if ordinal is not None else 0,
+                    iat_ea=_parse_ea(row.get("iat_ea")),
                 ))
         return exports, imports
 
@@ -356,7 +372,7 @@ class ImportExportIndex:
 
     # -- Serialization / deserialization ----------------------------
 
-    _CACHE_VERSION = 2
+    _CACHE_VERSION = 3
     _CACHE_OPERATION = "import_export_index_full"
 
     def _serialize_index(self) -> dict[str, Any]:
@@ -420,7 +436,7 @@ class ImportExportIndex:
             self._module_exports[entry.module.lower()].append(entry)
 
         for d in raw_imports:
-            if not isinstance(d, dict):
+            if not isinstance(d, dict) or is_json_sentinel_dict(d):
                 continue
             imp = ImportEntry(
                 importing_module=d.get("importing_module", ""),
@@ -428,13 +444,16 @@ class ImportExportIndex:
                 function_name=d.get("function_name", ""),
                 is_delay_loaded=d.get("is_delay_loaded", False),
                 ordinal=d.get("ordinal", 0),
+                iat_ea=_parse_ea(d.get("iat_ea")),
             )
             if not imp.function_name:
                 continue
             self._import_index[imp.function_name.lower()].append(imp)
-            self._module_imports[imp.importing_module.lower()][
+            mod_funcs = self._module_imports[imp.importing_module.lower()][
                 imp.source_module.lower()
-            ].append(imp.function_name)
+            ]
+            if imp.function_name not in mod_funcs:
+                mod_funcs.append(imp.function_name)
 
         return True
 
@@ -528,6 +547,11 @@ class ImportExportIndex:
                     self._module_imports[mod_lower][imp.source_module.lower()].append(
                         imp.function_name
                     )
+                if mod_lower in self._module_imports:
+                    for src_key, fn_list in list(self._module_imports[mod_lower].items()):
+                        self._module_imports[mod_lower][src_key] = list(
+                            dict.fromkeys(fn_list)
+                        )
 
         if not self._no_cache:
             try:
@@ -581,7 +605,7 @@ class ImportExportIndex:
                     result.setdefault(imp.importing_module, []).append(
                         imp.function_name
                     )
-        return result
+        return {mod: list(dict.fromkeys(funcs)) for mod, funcs in result.items()}
 
     def module_suppliers(
         self, module_name: str
@@ -593,7 +617,7 @@ class ImportExportIndex:
         self._ensure_loaded()
         mod_lower = module_name.lower()
         raw = self._module_imports.get(mod_lower, {})
-        return {src: list(funcs) for src, funcs in raw.items()}
+        return {src: list(dict.fromkeys(funcs)) for src, funcs in raw.items()}
 
     def resolve_forwarder_chain(
         self,

@@ -51,6 +51,8 @@ The profile contains six top-level sections, each aggregating a different aspect
     "app_functions": "number",
     "library_functions": "number",
     "noise_ratio": "number",
+    "flirt_lib_count": "number",
+    "flirt_lib_ratio": "number",
     "breakdown": {
       "<tag>": "number"
     }
@@ -88,7 +90,8 @@ The profile contains six top-level sections, each aggregating a different aspect
     "dep": "boolean | null",
     "cfg": "boolean | null",
     "seh": "boolean | null",
-    "canary_coverage_pct": "number | null"
+    "canary_coverage_pct": "number | null",
+    "gs_cookie_coverage_pct": "number | null"
   }
 }
 ```
@@ -114,7 +117,7 @@ Function-level size metrics derived from the `functions` table.
 - **`total_functions`**: Total rows in the `functions` table.
 - **`named_functions`**: Functions whose `function_name` does **not** start with `sub_` (IDA's default prefix for unnamed subroutines).
 - **`unnamed_sub_functions`**: `total_functions - named_functions`.
-- **`with_decompiled`**: Functions with usable decompiled output (not `null`, not `"Decompiler not available"`, and not starting with `"Decompilation failed:"`).
+- **`with_decompiled`**: Functions with usable decompiled output passing `DECOMPILATION_FAILURE_SQL_FILTER` (excluding `null`, empty strings, all 5 `DECOMPILATION_FAILURE_EXACT` sentinels, and `"Decompilation failed:..."`).
 - **`with_assembly`**: Functions with a non-null `assembly_code` column.
 - **`class_count`**: Distinct class prefixes extracted from function names containing `::`.
 - **`export_count`**: Number of entries in the `file_info.exports` JSON array.
@@ -123,11 +126,13 @@ Function-level size metrics derived from the `functions` table.
 
 Library-vs-application composition using the same detection logic as `function_index.json`.
 
-Each function's `function_name` and `mangled_name` are checked against `CppGenerator._LIBRARY_PATTERNS`. Matching functions receive a tag (`WIL`, `STL`, `WRL`, `CRT`, `ETW/TraceLogging`); unmatched functions are counted as application code.
+Each function's `function_name` and `mangled_name` are checked against `CppGenerator._LIBRARY_PATTERNS`. Matching functions receive a tag (`WIL`, `STL`, `WRL`, `CRT`, `ETW/TraceLogging`), and functions flagged with IDA's `FUNC_LIB` (`function_flags & 4`) are tracked as FLIRT static library routines.
 
-- **`app_functions`**: Functions with no library tag match.
-- **`library_functions`**: Functions matching at least one library pattern.
+- **`app_functions`**: Functions with no library tag match (and not FLIRT library functions on v0.9.16+).
+- **`library_functions`**: Functions matching at least one library pattern (or FLIRT `FUNC_LIB`).
 - **`noise_ratio`**: `library_functions / total_functions`, rounded to three decimal places. A value of `0.475` means 47.5% of functions are library boilerplate.
+- **`flirt_lib_count`**: (**v0.9.16**) Number of functions with IDA's `FUNC_LIB` flag (`function_flags & 4`) indicating FLIRT-matched static library code. Read via `get_flirt_lib_count(profile)`.
+- **`flirt_lib_ratio`**: (**v0.9.16**) `flirt_lib_count / total_functions`, rounded to three decimal places. Read via `get_flirt_lib_ratio(profile)`.
 - **`breakdown`**: Object mapping each detected library tag to its function count, ordered by frequency (most common first).
 
 ### `api_profile`
@@ -137,6 +142,8 @@ API surface analysis combining two data sources: function-level dangerous-API re
 #### Function-level counts
 
 Aggregated from the `functions.dangerous_api_calls` JSON column. Each row is a JSON array of API names flagged during extraction.
+
+> **v3/v4 casing note**: On v3/v4 DBs, `dangerous_api_calls` stores API names in **mixed case** (e.g., `CreateProcessW`). On v1/v2 DBs the names may be lowercased. All runtime category matching is case-insensitive; normalize with `.lower()` before direct string comparison.
 
 - **`dangerous_api_functions`**: Number of functions with at least one dangerous API reference.
 - **`total_dangerous_refs`**: Total dangerous API references across all functions.
@@ -152,7 +159,7 @@ A single API reference can match multiple categories (e.g. an API that is both s
 
 #### `import_surface`
 
-Module-level technology presence derived from the `file_info.imports` JSON complement (the extractor still writes the nested blob). Runtime consumers that need the PE import table should call `db.get_imports()` instead of walking `functions[]`. Each JSON import entry contains `module_name` (resolved DLL), `raw_module_name` (original import or API-set name), and a `functions[]` array. `is_api_set` means resolved name != raw name (including a `.dll` suffix), not “this is an API-set DLL”.
+Module-level technology presence derived from the `file_info.imports` JSON complement (the extractor still writes the nested blob). Runtime consumers that need the PE import table should call `db.get_imports()` instead of walking `functions[]`: on v3/v4-fresh DBs, `db.get_imports()` reads the relational `imports` table (`UNIQUE(module_name, mangled_name, iat_ea)`, with non-null `.didat` `iat_ea` on delay-load imports in Schema v4) and falls back to `file_info.imports` on v1/v2 or migrated DBs. Each JSON import entry contains `module_name` (resolved DLL), `raw_module_name` (original import or API-set name), and a `functions[]` array. `is_api_set` means resolved name != raw name (including a `.dll` suffix), not “this is an API-set DLL”.
 
 - **`com_present`**: `true` if any imported module resolves to `combase.dll`, `ole32.dll`, or `oleaut32.dll`, or if an API-set name contains `com-l`.
 - **`rpc_present`**: `true` if any imported module resolves to `RPCRT4.dll`.
@@ -181,7 +188,8 @@ Binary-level security features from PE metadata, plus stack-canary coverage comp
 - **`dep`**: `true` if `NX_COMPAT` is set. Sourced from `file_info.security_features.dep_enabled`.
 - **`cfg`**: `true` if `GUARD_CF` is set. Sourced from `file_info.security_features.cfg_enabled`.
 - **`seh`**: `true` if `NO_SEH` is **not** set. Sourced from `file_info.security_features.seh_enabled`.
-- **`canary_coverage_pct`**: Percentage of functions (with assembly code) that reference `__security_check_cookie`, `__GSHandlerCheck`, or `__security_cookie` in their outbound cross-references. A value of `78.5` means 78.5% of functions are protected by stack canaries.
+- **`canary_coverage_pct`**: Percentage of functions (with assembly code) that reference `__security_check_cookie`, `__GSHandlerCheck`, or `__security_cookie` in their outbound cross-references (legacy xref heuristic).
+- **`gs_cookie_coverage_pct`**: (**v0.9.16**) Percentage of functions whose `stack_frame` v2 reports `has_gs_cookie: true` (structural `/GS` stack cookie protection). Read via `get_gs_cookie_coverage(profile)`; prefer this metric over `canary_coverage_pct` when present.
 
 ---
 
@@ -209,6 +217,8 @@ Binary-level security features from PE metadata, plus stack-canary coverage comp
         "app_functions": 598,
         "library_functions": 554,
         "noise_ratio": 0.475,
+        "flirt_lib_count": 48,
+        "flirt_lib_ratio": 0.041,
         "breakdown": {
             "WIL": 465,
             "WRL": 47,
@@ -254,7 +264,8 @@ Binary-level security features from PE metadata, plus stack-canary coverage comp
         "dep": true,
         "cfg": true,
         "seh": true,
-        "canary_coverage_pct": 78.5
+        "canary_coverage_pct": 78.5,
+        "gs_cookie_coverage_pct": 81.2
     }
 }
 ```
@@ -264,6 +275,7 @@ Binary-level security features from PE metadata, plus stack-canary coverage comp
 ## Notes
 
 - The profile is generated by `deep_extract/module_profile.py` via `generate_module_profile()`, called from `run_analysis_pipeline()` in `pe_context_extractor.py`.
+- Runtime helper `load_profile_for_db(db_path)` checks the sibling `extracted_code/{module_name}/module_profile.json` first and falls back to `Path(db_path).parent / "module_profile.json"` (verifying `identity.module_name` matches the DB stem when multiple DBs share a directory) when `--generate-cpp` was disabled.
 - If the `file_info` table is missing (e.g. database was only partially populated), the `identity` and `security_posture` sections will contain `null` fields. Other sections still compute from the `functions` table.
 - If dangerous API extraction was disabled (`--no-extract-dangerous-apis`), `api_profile` counts default to `0`. The `import_surface` sub-object is still populated from the `file_info.imports` column when available.
 - If loop analysis was disabled (`--no-analyze-loops`), `complexity_profile.functions_with_loops` and `total_loops` default to `0`. Assembly-size metrics are still computed.

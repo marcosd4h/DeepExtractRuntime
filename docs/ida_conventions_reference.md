@@ -46,15 +46,18 @@ Use `function_summary` to discover all functions without reading every `.cpp` fi
 
 ## 2. Grouped File Naming Conventions
 
-Functions are packed alphabetically into combined files of ~250–300 lines each:
+Functions are packed alphabetically into combined files of ~450–500 lines each:
 
 | Pattern | Content |
 |---|---|
-| `{module}_{ClassName}_group_{N}.cpp` | Methods of `ClassName`, split across numbered groups |
-| `{module}_standalone_group_{N}.cpp` | Standalone (non-class) functions, split across numbered groups |
+| `{module}_{ClassName}_group_{N}.cpp` | Decompiled C++ methods of `ClassName`, split across numbered groups |
+| `{module}_standalone_group_{N}.cpp` | Decompiled standalone (non-class) functions, split across numbered groups |
+| `{module}_{ClassName}_group_{N}.asm` | Disassembly listings for `ClassName` methods (`--generate-asm`) |
+| `{module}_standalone_group_{N}.asm` | Disassembly listings for standalone functions (`--generate-asm`) |
+| `{module}_library_group_{N}.asm` | Disassembly listings for FLIRT library (`is_flirt_lib`) functions (`--generate-asm`) |
 
 Where `{module}` is derived as `{stem}_{extension}` from the PE file name
-(e.g., `appinfo.dll` → `appinfo_dll`).
+(e.g., `appinfo.dll` → `appinfo_dll`). On Schema v3/v4 extractions, assembly lines in `.asm` files and `functions.assembly_code` are prefixed with `0x<EA>  <mnemonic> <operands>` (strip via `helpers.assembly_prefix.strip_ea_prefix`).
 
 **Examples:**
 
@@ -97,6 +100,7 @@ Each entry in `file_info.json` → `imports[].functions[]` includes API-set reso
   "is_api_set": true,
   "functions": [
     {
+      "address": "0x18004BA10",
       "function_name": "CreateProcessW",
       "function_signature_extended": "BOOL (__stdcall *)(LPCWSTR, ...)",
       "is_delay_loaded": false
@@ -111,9 +115,12 @@ Key fields:
 |---|---|---|
 | `module_name` | string | Resolved DLL name (after API-set forwarding) |
 | `raw_module_name` | string | Original import table name (API-set alias if applicable) |
-| `is_api_set` | bool | `true` when the original name is an `api-ms-win-*` API-set contract |
+| `is_api_set` | bool | `true` when resolved module name differs from `raw_module_name` (check `api-ms-`/`ext-ms-` on `raw_module_name` for true API-set contracts) |
+| `address` | string \| null | Rebased hex IAT or delay-load `.didat` slot EA (non-null for delay-load imports in Schema v4; matches `imports.iat_ea`) |
 | `is_delay_loaded` | bool | `true` for delay-loaded imports (loaded on first call, not at startup) |
 | `function_signature_extended` | string | Full typed signature for the imported function |
+
+Schema v4 `file_info.json` also includes `pe_metadata.pe_image_base`, `pe_metadata.ida_image_base`, `data_directories` (`directories[0..15]`, `machine`, `subsystem`), `tls_directory` (full `IMAGE_TLS_DIRECTORY32/64` rebased EAs, populated even when `AddressOfCallBacks == 0`), and `load_config` `security_cookie` / `guard_xfg_*` pointers.
 
 ---
 
@@ -262,13 +269,16 @@ Open `file_info.json` for the target module. Check:
 ```bash
 python .claude/skills/function-index/scripts/lookup_function.py <function_name>
 python .claude/skills/function-index/scripts/lookup_function.py --search "CheckSecure" --app-only
+# Detached extraction root outside the runtime repository:
+python .claude/skills/function-index/scripts/lookup_function.py <function_name> --workspace-root <extraction_dir>
 ```
 
 Or programmatically:
 
 ```python
-from helpers import resolve_function_file
-path = resolve_function_file("AiCheckLUA")
+from helpers import resolve_function_file, resolve_asm_file
+cpp_path = resolve_function_file("AiCheckLUA")
+asm_path = resolve_asm_file("AiCheckLUA")
 ```
 
 **Broadest — unified search** (matches strings, APIs, classes, not just names):
@@ -300,7 +310,7 @@ python .claude/helpers/unified_search.py <db_path> --query "CheckSecure"
 3. If not found, check `imports` in `file_info.json` — it's an external DLL import.
 4. For `sub_XXXX` calls, search across all group files for the address in any `// Function Name:` header.
 5. Use `is_library_function()` (from `helpers` or `function-index` skill) to identify
-   WIL/STL/WRL callees without reading their code — skip them unless the interface matters.
+   WIL/STL/WRL/CRT/ETW and FLIRT (`is_flirt_lib` / `"FLIRT_LIB"`) callees without reading their code — skip them unless the interface matters.
 
 ### Step 5 — Contextualize: Understand the Binary's Role
 

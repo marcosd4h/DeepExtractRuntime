@@ -16,38 +16,46 @@ The runtime is designed around a two-layer workspace:
 
 ```text
 <DeepExtractIDA_output_root>/
-  CLAUDE.md
+  AGENTS.md
   CLAUDE.md
   extraction_report.json
   logs/
   idb_cache/                    Optional extractor cache
   extracted_code/
     <module>/
-      *.cpp
+      *.cpp / *.asm
       file_info.json
       function_index.json
       module_profile.json
   extracted_dbs/
-    analyzed_files.db           Extractor-default tracking DB
-    <module>_<hash>.db
+    analyzed_files.db           Extractor-default 13-column tracking DB
+    <module>_<hash>.db          Schema v1–v4 read-only analysis DB
   .claude/
+    bin/                        deepextract-omp & deepextract-omp.cmd
     commands/
     agents/
     skills/
     helpers/
     hooks/
-    rules/
+    omp/                        oh-my-pi TypeScript hooks bridge
+    rules/                      Canonical Markdown rules (*.md)
     config/
     cache/
     workspace/
     tests/
     docs/
+  .cursor/
+    hooks.json
+    rules/                      Mirrored Cursor rule twins (*.mdc)
   hooks.json
 ```
 
 The tracking DB normally lives at `extracted_dbs/analyzed_files.db`. The helper
 layer also supports a root-level `analyzed_files.db` fallback for compatibility
-with older or single-file layouts.
+with older or single-file layouts, as well as **standalone detached extraction
+roots** (via `--workspace-root <dir>`, hook `stdin["cwd"]` resolution in
+`resolve_hook_workspace_and_agent()`, and `deepextract-omp --project <dir>`
+writing `<dir>/.omp/.deepextract_runtime.json`).
 
 ---
 
@@ -139,20 +147,28 @@ The runtime treats all extractor outputs as **read-only**.
 
 ### Analysis Databases
 
-Each `extracted_dbs/<module>_<hash>.db` contains function records, assembly,
-decompiled code, cross-references, strings, file metadata, and schema version
-information. Helper-mediated access enforces `PRAGMA query_only = ON`.
+Each `extracted_dbs/<module>_<hash>.db` (Schema versions `1` through **`4`**)
+contains `file_info` (including Schema v4 `pe_image_base`, `ida_image_base`,
+`pe_header_blob`, `data_directories`, and `tls_directory`), `functions`
+(decompiled C++, EA-prefixed assembly, `0..100`-confidence xrefs, `rtti_vtable`
+contexts, `stack_frame` v2 `has_gs_cookie`, and `loop_analysis` `switches`),
+`function_xrefs`, `imports` (`UNIQUE(module_name, mangled_name, iat_ea)`),
+`globals`, and `segments` (`zlib`-compressed segment blobs). Helper-mediated
+access opens SQLite URIs with `?mode=ro`, enforces `PRAGMA query_only = ON`,
+and converts signed two's-complement SQLite 64-bit addresses to unsigned 64-bit
+EAs (`to_unsigned_ea`).
 
-The tracking DB, usually `extracted_dbs/analyzed_files.db`, maps module names
-and hashes to concrete analysis DB paths.
+The tracking DB, usually `extracted_dbs/analyzed_files.db` (13 columns including
+`run_id` and `failed_attempts`), maps module names and hashes to concrete
+analysis DB paths.
 
 ### JSON Metadata
 
 Each `extracted_code/<module>/` directory contributes:
 
-- `function_index.json` for fast function-to-file resolution
-- `file_info.json` for binary metadata and function summaries
-- `module_profile.json` for precomputed fingerprints (scale, library composition, complexity)
+- `function_index.json` for fast function-to-file resolution (`address`, `files`, `asm_files`, `library`, `is_flirt_lib` / `FLIRT_LIB`)
+- `file_info.json` for binary metadata, PE directories, TLS, and function summaries
+- `module_profile.json` for precomputed fingerprints (scale, `flirt_lib_count`/`flirt_lib_ratio`, complexity, `gs_cookie_coverage_pct`)
 
 ### Extracted Code
 
@@ -243,6 +259,17 @@ The `/pipeline` slash command provides interactive access to the same CLI:
 The `workspace/...` output shorthand in pipeline YAML is normalized into
 `.claude/workspace/...` by `helpers.pipeline_schema.render_output_path()`.
 
+### Oh My Pi (`omp`) & JSON-RPC Host Tool Mode
+
+`bin/deepextract-omp` (`bin/deepextract-omp.cmd` on Windows, backed by
+`helpers/deepextract_omp.py`) links runtime discovery directories into
+`<project>/.omp/`, writes `<project>/.omp/.deepextract_runtime.json`, and
+installs `omp/extensions/claude-hooks-bridge.ts` (`helpers/omp_claude_hooks_bridge.py`)
+so `omp` executes the configured `hooks.json` lifecycle hooks cleanly. For
+headless automation, `helpers/omp_rpc_client.py` speaks JSON-RPC v2 (`--mode rpc`)
+and serves 13 read-only DeepExtract query tools (`--host-tools`, `--workspace-root`)
+over `host_tool_call`.
+
 ---
 
 ## Lifecycle Hooks
@@ -265,7 +292,7 @@ The session-start hook scans the output root and runtime overlay:
 - `extracted_code/*/module_profile.json`
 - `extracted_dbs/*.db`
 - `.claude/skills/*/SKILL.md`
-- `.claude/rules/*.mdc`
+- `.claude/rules/*.md` (and `.cursor/rules/*.mdc` twins when present)
 - `skills/registry.json`, `agents/registry.json`, `commands/registry.json`
 - README overviews for skills, commands, and agents at `full` context level
 
@@ -294,21 +321,22 @@ to clean:
 
 ## Rules
 
-The runtime ships the following rules in `.claude/rules/`:
+The runtime ships the following canonical Markdown rules in `.claude/rules/`
+(with synchronized `.cursor/rules/*.mdc` twins for Cursor):
 
 | Rule | Purpose |
 | ---- | ------- |
-| `workspace-pattern.mdc` | Multi-step filesystem handoff contract |
-| `workspace-layout.mdc` | Installed output-root and `.claude/` path conventions |
-| `grind-loop-protocol.mdc` | Scratchpad structure and iteration behavior |
-| `error-handling-convention.mdc` | Entry-point vs library error model |
-| `json-output-convention.mdc` | stdout/stderr and JSON wrapping conventions |
-| `missing-dependency-handling.mdc` | Graceful degradation behavior |
-| `script-invocation-guide.mdc` | Script CLI signatures, DB path resolution, common mistakes |
-| `call-discovery-convention.mdc` | Xref-first call discovery, forbidden regex-only patterns |
-| `ai-scanner-orchestration.mdc` | Self-driving AI scanner phases, escalation, skeptic verification |
-| `agent-tool-guardrails.mdc` | Shell pre-flight checklist, data access decision tree, path quoting |
-| `cache-conventions.mdc` | Cache location, TTL, DB-mtime invalidation, `--no-cache` bypass |
+| [`workspace-pattern.md`](../rules/workspace-pattern.md) | Multi-step filesystem handoff contract |
+| [`workspace-layout.md`](../rules/workspace-layout.md) | Installed output-root, detached workspace, and `.claude/` path conventions |
+| [`grind-loop-protocol.md`](../rules/grind-loop-protocol.md) | Scratchpad structure and iteration behavior |
+| [`error-handling-convention.md`](../rules/error-handling-convention.md) | Entry-point vs library error model |
+| [`json-output-convention.md`](../rules/json-output-convention.md) | stdout/stderr and JSON wrapping conventions |
+| [`missing-dependency-handling.md`](../rules/missing-dependency-handling.md) | Graceful degradation behavior |
+| [`script-invocation-guide.md`](../rules/script-invocation-guide.md) | Script CLI signatures, DB path resolution, common mistakes |
+| [`call-discovery-convention.md`](../rules/call-discovery-convention.md) | Xref-first call discovery, forbidden regex-only patterns |
+| [`ai-scanner-orchestration.md`](../rules/ai-scanner-orchestration.md) | Self-driving AI scanner phases, escalation, skeptic verification |
+| [`agent-tool-guardrails.md`](../rules/agent-tool-guardrails.md) | Shell pre-flight checklist, data access decision tree, path quoting |
+| [`cache-conventions.md`](../rules/cache-conventions.md) | Cache location, TTL, DB-mtime invalidation, `--no-cache` bypass |
 
 ---
 
@@ -348,3 +376,6 @@ workspace handoff, and integration across the layered architecture.
 | Writing skills | [skill_authoring_guide.md](skill_authoring_guide.md) |
 | Helper APIs | [helper_api_reference.md](helper_api_reference.md) |
 | Extractor data formats | [data_format_reference.md](data_format_reference.md) |
+| Oh My Pi (`omp`) wrapper & hooks bridge | [omp.md](omp.md) |
+| OMP JSON-RPC v2 integration | [omp_rpc_integration.md](omp_rpc_integration.md) |
+| OMP read-only host tools | [omp_host_tools.md](omp_host_tools.md) |

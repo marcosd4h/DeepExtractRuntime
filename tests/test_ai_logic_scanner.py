@@ -61,8 +61,8 @@ class TestRegistryConsistency:
 class TestSkillFrontmatter:
     @pytest.fixture(autouse=True)
     def _load_frontmatter(self):
+        yaml = pytest.importorskip("yaml")
         text = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
-        import yaml
         parts = text.split("---", 2)
         self.fm = yaml.safe_load(parts[1]) if len(parts) >= 3 else {}
 

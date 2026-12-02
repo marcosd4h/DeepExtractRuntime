@@ -106,6 +106,7 @@ Microsoft::WRL::Details::RuntimeClassImpl<
 |------|---------|---------------------|
 | `RuntimeClassImpl<Flags, ...Interfaces>` | Class implementation | Interface list, flags |
 | `RuntimeClass<Flags, ...Interfaces>` | Public class type | Same as RuntimeClassImpl |
+| `ActivationFactory<...Interfaces>` / `AgileActivationFactory<...>` | Class / activation factory | Factory-implemented interfaces (`IActivationFactory` + custom factory interfaces) |
 | `ComPtr<IFoo>` | Smart pointer | Interface usage at call site |
 | `WeakReferenceImpl` | Weak reference support | Target class supports weak refs |
 | `FtmBase` | Free-threaded marshalling | Class is apartment-agile |
@@ -147,13 +148,23 @@ The position index (0, 1, ...) shows the iteration order. Interface at position 
 [
   {
     "extraction_type": "detailed_vtable_analysis",
+    "rtti_vtable": {
+      "address": "0x180012340",
+      "class_name": "ClassName",
+      "base_classes": ["IMyInterface", "IUnknown"],
+      "slot_count": 5,
+      "subobject_offset": 0,
+      "source": "msvc_rtti"
+    },
     "reconstructed_classes": [
       "class ClassName {\npublic:\n    virtual Method1();\n    virtual Method2();\n};"
     ],
-    "source_ea": "0x180012345"
+    "source_ea": "0x180012340"
   }
 ]
 ```
+
+All scripts extract class names via `parse_vtable_context_classes(vtable_contexts)`, prioritizing `rtti_vtable["class_name"]` and validating `reconstructed_classes` against ISO C++ (`[class.virtual]`, `[temp.mem]/3`) + MSVC ABI vtable slot rules so `.CRT$XCU` dynamic initializers and ATL CreatorMap templates are never mistaken for COM classes.
 
 ### Mapping VTable Slots to COM Methods
 

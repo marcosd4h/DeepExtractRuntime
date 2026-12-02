@@ -41,7 +41,46 @@ from _common import (
 
 from helpers import open_individual_analysis_db
 from helpers.errors import db_error_handler, safe_parse_args
+from helpers.individual_analysis_db.records import parse_vtable_context_classes
 from helpers.json_output import emit_json
+
+
+def _classify_rtti_vtable_as_com(rtti_vt: dict[str, Any], class_name: str) -> dict[str, Any]:
+    """Classify a v0.9.16 ``rtti_vtable`` entry as COM/WinRT when base_classes or name indicate COM."""
+    bases = [b for b in (rtti_vt.get("base_classes") or []) if isinstance(b, str) and b]
+    all_names = [class_name, *bases]
+    if any(
+        "IInspectable" in n or "IActivationFactory" in n
+        or "Windows::Foundation" in n or "Windows::Internal" in n
+        for n in all_names
+    ):
+        return {"is_com": True, "base_interface": "IInspectable", "custom_method_start_slot": 6}
+    if any("IDispatch" in n for n in all_names):
+        return {"is_com": True, "base_interface": "IDispatch", "custom_method_start_slot": 7}
+    if any("IClassFactory" in n for n in all_names):
+        return {"is_com": True, "base_interface": "IClassFactory", "custom_method_start_slot": 5}
+    if any(
+        "IUnknown" in n or "Microsoft::WRL" in n or "ATL::CCom" in n
+        or bool(re.search(r"(?:^|::)I[A-Z]\w+", n))
+        for n in all_names
+    ):
+        return {"is_com": True, "base_interface": "IUnknown", "custom_method_start_slot": 3}
+    return {"is_com": False, "base_interface": None, "custom_method_start_slot": 0}
+
+
+def _synthesize_rtti_methods(slot_count: int, base_interface: str) -> list[dict[str, Any]]:
+    """Synthesize vtable slot descriptors when RTTI vtable has unmangled ``sub_*`` slots."""
+    base_map = IINSPECTABLE_SLOTS if base_interface == "IInspectable" else IUNKNOWN_SLOTS
+    methods: list[dict[str, Any]] = []
+    for slot in range(max(slot_count, 0)):
+        m_name = base_map.get(slot, f"MethodSlot{slot}")
+        methods.append({
+            "slot": slot,
+            "offset_hex": f"0x{slot * 8:02X}",
+            "method_name": m_name,
+            "raw_signature": f"{m_name}()",
+        })
+    return methods
 
 
 def generate_idl(db_path: str, interface_filter: str = "") -> dict:
@@ -55,8 +94,9 @@ def generate_idl(db_path: str, interface_filter: str = "") -> dict:
             module_name = file_info.file_name if file_info else "(unknown)"
             all_functions = db.get_all_functions()
 
-    # Collect all vtable skeletons (deduplicated)
+    # Collect all vtable skeletons and rtti_vtable interfaces (deduplicated)
     seen_skeletons: set[str] = set()
+    seen_rtti_keys: set[tuple[str, str, int]] = set()
     interfaces: list[dict[str, Any]] = []
 
     for func in all_functions:
@@ -69,35 +109,93 @@ def generate_idl(db_path: str, interface_filter: str = "") -> dict:
                 continue
             classes = entry.get("reconstructed_classes", [])
             source_ea = entry.get("source_ea", "")
+            rtti_vt = entry.get("rtti_vtable") if isinstance(entry.get("rtti_vtable"), dict) else None
+            rtti_cls_names = (
+                parse_vtable_context_classes([{"rtti_vtable": rtti_vt}])
+                if rtti_vt is not None else []
+            )
+            emitted_rtti_for_entry = False
 
             for skeleton in classes:
                 if not isinstance(skeleton, str) or skeleton in seen_skeletons:
                     continue
+                skel_classes = parse_vtable_context_classes([{"reconstructed_classes": [skeleton]}])
+                if not skel_classes:
+                    continue
                 seen_skeletons.add(skeleton)
 
-                methods = parse_vtable_methods(skeleton)
+                raw_methods = parse_vtable_methods(skeleton)
+                methods = [
+                    {**m, "slot": idx, "offset_hex": f"0x{idx * 8:02X}"}
+                    for idx, m in enumerate(
+                        m for m in raw_methods
+                        if "`RTTI Complete Object Locator'" not in m.get("raw_signature", "")
+                    )
+                ]
                 if not methods:
                     continue
 
-                # Extract class name first
-                class_match = re.search(r'class\s+(?:[\w]+\s+)?([\w:]+(?:<[^>]+>)?)', skeleton)
-                class_name = class_match.group(1) if class_match else "(unknown)"
-
+                class_name = skel_classes[0]
                 com_info = classify_vtable_as_com(methods, class_name=class_name)
+                if not com_info["is_com"] and rtti_vt is not None and class_name in rtti_cls_names:
+                    com_info = _classify_rtti_vtable_as_com(rtti_vt, class_name)
                 if not com_info["is_com"]:
                     continue
 
-                # Apply filter
                 if interface_filter and interface_filter.lower() not in class_name.lower():
                     continue
 
-                interfaces.append({
+                iface_entry: dict[str, Any] = {
                     "class_name": class_name,
                     "base_interface": com_info["base_interface"],
                     "custom_start_slot": com_info["custom_method_start_slot"],
                     "methods": methods,
                     "source_ea": source_ea,
                     "source_function_id": func.function_id,
+                }
+                if rtti_vt is not None and class_name in rtti_cls_names:
+                    emitted_rtti_for_entry = True
+                    iface_entry["rtti_vtable"] = {
+                        "class_name": class_name,
+                        "base_classes": list(rtti_vt.get("base_classes") or []),
+                        "subobject_offset": rtti_vt.get("subobject_offset", 0),
+                        "slot_count": rtti_vt.get("slot_count", len(methods)),
+                        "source": rtti_vt.get("source", ""),
+                    }
+                interfaces.append(iface_entry)
+
+            # Fallback: consume v0.9.16 rtti_vtable even when reconstructed_classes is empty (sub_*)
+            if rtti_vt is not None and rtti_cls_names and not emitted_rtti_for_entry:
+                rtti_cls = rtti_cls_names[0]
+                rtti_key = (
+                    str(rtti_vt.get("address") or source_ea),
+                    rtti_cls,
+                    int(rtti_vt.get("subobject_offset") or 0),
+                )
+                if rtti_key in seen_rtti_keys:
+                    continue
+                com_info = _classify_rtti_vtable_as_com(rtti_vt, rtti_cls)
+                if not com_info["is_com"]:
+                    continue
+                if interface_filter and interface_filter.lower() not in rtti_cls.lower():
+                    continue
+                seen_rtti_keys.add(rtti_key)
+                slot_count = int(rtti_vt.get("slot_count") or 0)
+                methods = _synthesize_rtti_methods(slot_count, com_info["base_interface"])
+                interfaces.append({
+                    "class_name": rtti_cls,
+                    "base_interface": com_info["base_interface"],
+                    "custom_start_slot": com_info["custom_method_start_slot"],
+                    "methods": methods,
+                    "source_ea": rtti_vt.get("address") or source_ea,
+                    "source_function_id": func.function_id,
+                    "rtti_vtable": {
+                        "class_name": rtti_cls,
+                        "base_classes": list(rtti_vt.get("base_classes") or []),
+                        "subobject_offset": rtti_vt.get("subobject_offset", 0),
+                        "slot_count": slot_count,
+                        "source": rtti_vt.get("source", ""),
+                    },
                 })
 
     # Also collect method signatures from function DB for richer IDL
@@ -108,13 +206,18 @@ def generate_idl(db_path: str, interface_filter: str = "") -> dict:
         if not parsed:
             continue
         cls = parsed["class_name"]
+        ns = parsed.get("namespaces") or []
+        full_cls = "::".join([*ns, cls]) if ns else cls
         if parsed["role"] == "method" and parsed["method_name"]:
-            class_method_sigs[cls].append({
+            sig_entry = {
                 "method_name": parsed["method_name"],
                 "function_id": func.function_id,
                 "signature": func.function_signature or "",
                 "signature_extended": func.function_signature_extended or "",
-            })
+            }
+            class_method_sigs[cls].append(sig_entry)
+            if full_cls != cls:
+                class_method_sigs[full_cls].append(sig_entry)
 
     # Generate IDL text
     idl_lines = _build_idl_text(module_name, interfaces, class_method_sigs)

@@ -47,6 +47,7 @@ from _common import (
 )
 from helpers.errors import ErrorCode, db_error_handler, emit_error, log_warning, safe_parse_args
 from helpers import open_individual_analysis_db
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
 
 
@@ -110,7 +111,8 @@ def scan_shared_structs(
         data = func_data.get(fid)
         if not data or "error" in data:
             continue
-        code = data.get("decompiled_code", "")
+        raw_code = data.get("decompiled_code", "")
+        code = raw_code if has_real_decompiled(raw_code) else ""
         if not code:
             continue
 
@@ -268,7 +270,7 @@ def print_full_plan(
         data = func_data.get(fid, {})
         name = data.get("function_name", f"ID={fid}")
         sig = data.get("function_signature", "")
-        has_code = bool(data.get("decompiled_code"))
+        has_code = has_real_decompiled(data.get("decompiled_code"))
         has_asm = bool(data.get("assembly_code"))
         status = "ready" if (has_code and has_asm) else ("code-only" if has_code else "NO DATA")
         if len(sig) > 60:
@@ -295,7 +297,8 @@ def print_full_plan(
         if ext and ext != data.get("function_signature"):
             _print_section("SIGNATURE (extended)", ext)
         _print_section("MANGLED NAME", data.get("mangled_name"))
-        _print_section("DECOMPILED CODE", data.get("decompiled_code"))
+        raw_dec = data.get("decompiled_code")
+        _print_section("DECOMPILED CODE", raw_dec if has_real_decompiled(raw_dec) else None)
         _print_section("ASSEMBLY CODE", data.get("assembly_code"))
 
         # Compact xref summaries
@@ -359,9 +362,10 @@ def print_summary(
     for i, fid in enumerate(dep_order, 1):
         data = func_data.get(fid, {})
         name = data.get("function_name", f"ID={fid}")
-        has_code = bool(data.get("decompiled_code"))
+        raw_code = data.get("decompiled_code", "")
+        has_code = has_real_decompiled(raw_code)
         asm_lines = len(data.get("assembly_code", "").splitlines()) if data.get("assembly_code") else 0
-        code_lines = len(data.get("decompiled_code", "").splitlines()) if data.get("decompiled_code") else 0
+        code_lines = len(raw_code.splitlines()) if has_code else 0
         print(f"  {i:>3}. {name}  (ID={fid}, {code_lines}L code, {asm_lines}L asm)")
 
 

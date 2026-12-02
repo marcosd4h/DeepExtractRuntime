@@ -52,7 +52,55 @@ from _common import (
     resolve_module_dir,
 )
 from helpers.errors import ErrorCode, emit_error, safe_parse_args
+from helpers.function_index.index import (
+    get_address as _entry_address,
+    get_asm_files as _entry_asm_files,
+    get_library_tag,
+    get_primary_asm_file as _entry_primary_asm_file,
+    is_flirt_lib as _entry_is_flirt_lib,
+)
 from helpers.json_output import emit_json_list
+
+
+def _build_resolved_item(
+    func_name: str,
+    mod: str,
+    entry: dict,
+    mod_dir,
+    *,
+    override_file: str | None = None,
+    override_file_path: str | None = None,
+) -> dict:
+    entry_files = get_files(entry)
+    primary = override_file if override_file is not None else (entry_files[0] if entry_files else None)
+    if override_file_path is not None:
+        file_path = override_file_path
+    elif primary is None:
+        file_path = None
+    else:
+        file_path = str(mod_dir / primary) if mod_dir else primary
+    asm_files = _entry_asm_files(entry)
+    primary_asm = _entry_primary_asm_file(entry)
+    asm_file_path = (
+        (str(mod_dir / primary_asm) if mod_dir else primary_asm)
+        if primary_asm is not None else None
+    )
+    return {
+        "function_name": func_name,
+        "module": mod,
+        "files": entry_files,
+        "file": primary,
+        "file_path": file_path,
+        "asm_files": asm_files,
+        "asm_file": primary_asm,
+        "asm_file_path": asm_file_path,
+        "address": _entry_address(entry),
+        "is_flirt_lib": _entry_is_flirt_lib(entry),
+        "library": get_library_tag(entry),
+        "function_id": get_function_id(entry),
+        "has_decompiled": has_decompiled(entry),
+        "has_assembly": has_assembly(entry),
+    }
 
 
 def resolve_single(
@@ -71,23 +119,7 @@ def resolve_single(
         if function_name in index:
             entry = index[function_name]
             mod_dir = resolve_module_dir(mod, workspace_root)
-            entry_files = get_files(entry)
-            primary = entry_files[0] if entry_files else None
-            if primary is None:
-                file_path = None
-            else:
-                file_path = str(mod_dir / primary) if mod_dir else primary
-            results.append({
-                "function_name": function_name,
-                "module": mod,
-                "files": entry_files,
-                "file": primary,
-                "file_path": file_path,
-                "library": entry.get("library"),
-                "function_id": get_function_id(entry),
-                "has_decompiled": has_decompiled(entry),
-                "has_assembly": has_assembly(entry),
-            })
+            results.append(_build_resolved_item(function_name, mod, entry, mod_dir))
     return results
 
 
@@ -107,24 +139,7 @@ def resolve_batch(
         mod_dir = resolve_module_dir(mod, workspace_root)
         for name in names:
             if name in index:
-                entry = index[name]
-                entry_files = get_files(entry)
-                primary = entry_files[0] if entry_files else None
-                if primary is None:
-                    file_path = None
-                else:
-                    file_path = str(mod_dir / primary) if mod_dir else primary
-                results.append({
-                    "function_name": name,
-                    "module": mod,
-                    "files": entry_files,
-                    "file": primary,
-                    "file_path": file_path,
-                    "library": entry.get("library"),
-                    "function_id": get_function_id(entry),
-                    "has_decompiled": has_decompiled(entry),
-                    "has_assembly": has_assembly(entry),
-                })
+                results.append(_build_resolved_item(name, mod, index[name], mod_dir))
     return results
 
 
@@ -133,7 +148,7 @@ def resolve_by_file(
     module_name: str,
     workspace_root: str | None = None,
 ) -> list[dict]:
-    """List all functions in a specific .cpp file."""
+    """List all functions in a specific .cpp (or .asm) file."""
     index = load_function_index(module_name, workspace_root=workspace_root)
     if index is None:
         return []
@@ -144,17 +159,18 @@ def resolve_by_file(
     results: list[dict] = []
     for func_name, entry in index.items():
         if cpp_file in get_files(entry):
-            results.append({
-                "function_name": func_name,
-                "module": module_name,
-                "files": get_files(entry),
-                "file": cpp_file,
-                "file_path": file_path,
-                "library": entry.get("library"),
-                "function_id": get_function_id(entry),
-                "has_decompiled": has_decompiled(entry),
-                "has_assembly": has_assembly(entry),
-            })
+            results.append(
+                _build_resolved_item(
+                    func_name,
+                    module_name,
+                    entry,
+                    mod_dir,
+                    override_file=cpp_file,
+                    override_file_path=file_path,
+                )
+            )
+        elif cpp_file.lower().endswith(".asm") and cpp_file in _entry_asm_files(entry):
+            results.append(_build_resolved_item(func_name, module_name, entry, mod_dir))
     return results
 
 
@@ -208,8 +224,8 @@ def main() -> None:
         if not results:
             emit_error("No matches found", ErrorCode.NOT_FOUND)
         for r in results:
-            lib = r["library"] or "app"
-            file_display = r["file_path"] or "(no decompiled output)"
+            lib = get_library_tag(r) or "app"
+            file_display = r["file_path"] or r.get("asm_file_path") or "(no decompiled output)"
             print(f"{r['module']}|{file_display}|{lib}")
 
 

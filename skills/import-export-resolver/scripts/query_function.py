@@ -24,7 +24,37 @@ from _common import (
     resolve_tracking_db,
     status_message,
 )
+from helpers.db_paths import resolve_tracking_db as _resolve_tracking_db_for_root
 from helpers.errors import safe_parse_args
+
+
+def _resolve_effective_tracking_db(
+    tracking_db: str | None,
+    workspace_root: str | None = None,
+) -> str | None:
+    if tracking_db:
+        cand = Path(tracking_db)
+        if not cand.is_absolute() and workspace_root:
+            cand = Path(workspace_root) / cand
+        if cand.is_file() and cand.name.lower() != "analyzed_files.db":
+            sibling = cand.resolve().parent / "analyzed_files.db"
+            if sibling.is_file():
+                import sqlite3
+                try:
+                    uri = "file:" + cand.resolve().as_posix() + "?mode=ro"
+                    with sqlite3.connect(uri, uri=True) as conn:
+                        conn.execute("PRAGMA query_only = ON")
+                        row = conn.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='analyzed_files'"
+                        ).fetchone()
+                        if row is None:
+                            return str(sibling)
+                except sqlite3.Error:
+                    pass
+        return str(cand)
+    if workspace_root:
+        return _resolve_tracking_db_for_root(Path(workspace_root))
+    return resolve_tracking_db()
 
 
 def query_function(
@@ -33,9 +63,10 @@ def query_function(
     direction: str = "both",
     *,
     no_cache: bool = False,
+    workspace_root: str | None = None,
 ) -> dict:
     """Find exporters and importers for *function_name*."""
-    resolved = tracking_db or resolve_tracking_db()
+    resolved = _resolve_effective_tracking_db(tracking_db, workspace_root=workspace_root)
     if resolved is None:
         emit_error(
             "No tracking database found. Run find_module_db.py --list "
@@ -120,6 +151,18 @@ def main() -> None:
         help="Path to analyzed_files.db (auto-detected if omitted)",
     )
     parser.add_argument(
+        "--db",
+        dest="db_flag",
+        default=None,
+        help="Path to analyzed_files.db (or module analysis DB)",
+    )
+    parser.add_argument(
+        "--workspace-root",
+        dest="workspace_root",
+        default=None,
+        help="Workspace root directory containing extracted_dbs/",
+    )
+    parser.add_argument(
         "--function",
         required=True,
         help="Function name to resolve",
@@ -136,9 +179,13 @@ def main() -> None:
     )
     args = safe_parse_args(parser)
 
+    effective_db = args.db_flag or args.tracking_db_path
     result = query_function(
-        args.tracking_db_path, args.function, args.direction,
+        effective_db,
+        args.function,
+        args.direction,
         no_cache=args.no_cache,
+        workspace_root=args.workspace_root,
     )
 
     if args.json:

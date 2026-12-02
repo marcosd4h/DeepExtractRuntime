@@ -21,10 +21,11 @@
 | `function_name` | str | Imported function name |
 | `is_delay_loaded` | bool | Whether the import is delay-loaded |
 | `ordinal` | int? | Import ordinal (if by ordinal) |
+| `iat_ea` | int? | Unsigned 64-bit IAT or Schema v4 `.didat` delay-load slot EA (`None` when unavailable) |
 
 ### ImportExportIndex
 
-Singleton cross-module index built from `analyzed_files.db`. The JSON-first path reads `extracted_code/<module>/file_info.json`. The DB fallback uses `db.get_imports()` (v3 `imports` table or `file_info.imports` JSON) and `file_info.exports`. Auto-cached after first build (`_CACHE_VERSION` 2).
+Cross-module index built from `analyzed_files.db` (or `--workspace-root` / `--db`). The JSON-first path reads `extracted_code/<module>/file_info.json` (`iat_ea` parsed from `address`). The DB fallback uses `db.get_imports()` (v3/v4 `imports` table or `file_info.imports` JSON) and `file_info.exports` (skipping `is_json_sentinel_dict` truncation records). `module_suppliers()` and `module_consumers()` deduplicate symbol names when a module has both standard IAT and delay-load `.didat` slots, while `who_imports()` preserves every distinct `ImportEntry` slot. Auto-cached after first build (`_CACHE_VERSION` 3; skipped when `--no-cache` is passed).
 
 | Property | Type | Description |
 |----------|------|-------------|

@@ -21,9 +21,27 @@ The runtime uses structured JSON error output to stderr via `helpers.errors.emit
 
 ### Module DB Resolution Failure
 
-- **Symptom**: `resolve_module_db()` returns `None`.
-- **Cause**: The tracking database at `extracted_dbs/analyzed_files.db` is missing, the module name does not match any `file_name` entry, or the module status is not `complete`.
-- **Resolution**: Verify the module name using `python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list`. Ensure the extraction process finished successfully.
+- **Symptom**: `resolve_module_db()` returns `None` (or `find_module_db.py` reports `NOT_FOUND`).
+- **Cause**: The tracking database at `extracted_dbs/analyzed_files.db` is missing, the module name does not match any `file_name` entry, the module status is `FAILED`/`PENDING` rather than `COMPLETE`, or the script was invoked from a standalone runtime checkout without pointing at the detached extraction root.
+- **Resolution**: Verify the module name using `python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py --list` (add `--workspace-root <extraction_dir>` when running outside an installed `.claude/` overlay). Inspect failed extraction runs with `AnalyzedFilesDB.get_failed()`.
+
+### Detached Extraction Workspace (`--workspace-root`)
+
+- **Symptom**: Scripts fail to locate `analyzed_files.db` or `function_index.json` when DeepExtractRuntime is checked out separately from the extraction directory.
+- **Cause**: Strict overlay isolation prevents `_auto_workspace_root()` from guessing `Path.cwd()` when no workspace markers exist next to the runtime.
+- **Resolution**: Pass `--workspace-root <extraction_dir>` to name-resolution CLIs (`find_module_db.py`, `index_functions.py`, `lookup_function.py`, `resolve_function_file.py`, `query_function.py`, `unified_search.py --all`, `omp_rpc_client.py`), or pass the explicit `.db` path (helpers automatically infer the sibling `extracted_code/` root via `workspace_root_from_analysis_db(db_path)`).
+
+### Decompilation Failure Sentinels (`has_decompiled: false`)
+
+- **Symptom**: `functions.decompiled_code` contains `"Decompiler not available"`, `"Decompilation timed out"`, `"Decompilation skipped (blacklisted)"`, or `"Decompilation failed: ..."`, and no `.cpp` entry exists.
+- **Cause**: Hex-Rays failed or timed out during extraction; `has_real_decompiled()` filters all 6 failure sentinel forms so skills and scanners never mistake error placeholders for C++ code.
+- **Resolution**: Inspect ground-truth x64 disassembly via `extract_function_data.py <db_path> --id <id> --json` or locate the `.asm` group file via `resolve_asm_file()`.
+
+### Negative Addresses in Raw SQLite Viewers (Kernel x64 Binaries)
+
+- **Symptom**: Raw SQLite queries against kernel drivers (`0xFFFFF800...`) show negative integers (e.g., `-8796093022208`) in `function_address`, `pe_image_base`, `iat_ea`, or `segments.start_ea`.
+- **Cause**: SQLite `INTEGER` is signed 64-bit two's-complement, so unsigned addresses `>= 2^63` wrap negative on storage.
+- **Resolution**: Query through `IndividualAnalysisDB` (`get_function_by_address`, `get_function_containing_ea`, `get_segment_at_ea`, `read_segment_bytes`) or convert raw integers with `to_unsigned_ea()` / `to_sqlite_int64()`.
 
 ### Function Lookup Failure
 
@@ -40,8 +58,8 @@ The runtime uses structured JSON error output to stderr via `helpers.errors.emit
 ### Grind-Loop Stall
 
 - **Symptom**: The agent re-invokes automatically but makes no progress on the task list.
-- **Cause**: The scratchpad status is not set to `DONE`, there is a session ID mismatch between the hook and the agent, or the scratchpad file path is incorrect.
-- **Resolution**: Inspect `.claude/hooks/scratchpads/` for the active scratchpad. Manually set the status to `DONE` to stop the loop, or delete the file to reset the task.
+- **Cause**: The scratchpad status is not set to `DONE` or `BLOCKED`, there is a session ID mismatch between the hook and the agent, or the scratchpad file path is incorrect.
+- **Resolution**: Inspect `.claude/hooks/scratchpads/` for the active scratchpad. Set `## Status` to `DONE` (or `BLOCKED` if an external dependency prevents completion) to stop the loop, or delete the file to reset the task. For `omp` sessions, also see [omp.md](omp.md#troubleshooting).
 
 ### Script Runner Subprocess Failure
 

@@ -1,0 +1,38 @@
+# vr-flow profile: vulnerability research, taint/logic/memory scanner campaigns, and finding verification.
+#
+# Usage:
+#   omp --mode rpc --cwd <project_root> \
+#     --session-dir <project_root>/work/omp/transcripts \
+#     --model openrouter/deepseek/deepseek-v4.1-flash \
+#     --config .claude/config/omp/profiles/vr-flow.yml
+#
+# Requires OPENROUTER_API_KEY in the environment or config/secrets.env.
+
+modelRoles:
+  default: openrouter/deepseek/deepseek-v4.1-flash
+  smol: openrouter/deepseek/deepseek-v4.1-flash
+
+defaultThinkingLevel: high
+
+# Unattended operation: tier prompts never stall an automated run.
+tools:
+  approvalMode: yolo
+
+# Force RPC-neutral background defaults through the --config overlay.
+async:
+  enabled: true
+bash:
+  autoBackground:
+    enabled: true
+
+retry:
+  enabled: true
+  maxRetries: 5
+  baseDelayMs: 500
+  maxDelayMs: 120000
+  modelFallback: true
+  fallbackRevertPolicy: cooldown-expiry
+  fallbackChains:
+    default:
+      - openrouter/deepseek/deepseek-v4.1-flash
+      - openrouter/z-ai/glm-5.3-flash

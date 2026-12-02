@@ -25,7 +25,7 @@ def parse_class_from_mangled(mangled: str) -> Optional[dict[str, Any]]:
 
     is_ctor = mangled.startswith("??0")
     is_dtor = mangled.startswith("??1")
-    is_vdel = mangled.startswith("??_G")
+    is_vdel = mangled.startswith(("??_G", "??_E"))
     is_vftable = mangled.startswith("??_7")
 
     # Determine prefix length and skip prefix

@@ -1,10 +1,13 @@
-# Cursor / Claude Code Hooks
+# Cursor / Claude Code / `omp` Hooks
 
 Hooks run scripts before or after agent actions. In an installed workspace they
-are located under `.claude/hooks/`, while root-level `hooks.json` wires them
-into the host. They communicate over stdin/stdout JSON and can inject context,
-gate operations, or create iteration loops. Works with both Cursor and Claude
-Code.
+are located under `.claude/hooks/`, while root-level `hooks.json` (and
+`.cursor/hooks.json` for Cursor, or `omp/extensions/claude-hooks-bridge.ts` for
+[oh-my-pi (`omp`)](../docs/omp.md)) wires them into the host. Every hook calls
+`helpers.session_utils.resolve_hook_workspace_and_agent(stdin_data, _AGENT_DIR)`
+so context injection, grind-loop scratchpads, and workspace cleanup work across
+installed `.claude/` overlays, source checkouts, and standalone detached
+extraction roots (`stdin["cwd"]`).
 
 Configuration: `hooks.json` (workspace root)
 Documentation: https://cursor.com/docs/agent/hooks
@@ -125,10 +128,10 @@ Each agent session gets its own scratchpad at `.claude/hooks/scratchpads/{sessio
 1. Resolves session ID from `AGENT_SESSION_ID` env var, or `conversation_id`/`session_id` from stdin JSON
 2. Looks for `.claude/hooks/scratchpads/{session_id}.md`
 3. Parses `- [x]` / `- [ ]` checkboxes and the `## Status` section
-4. If unchecked items remain and Status is not `DONE`, outputs a followup to prevent stopping:
+4. If unchecked items remain and Status is neither `DONE` nor `BLOCKED`, outputs a followup to prevent stopping:
    - Cursor: `{ "followup_message": "..." }`
-   - Claude Code: `{ "decision": "block", "reason": "..." }`
-5. If all items are checked or Status is `DONE`, outputs `{}` (normal stop) and deletes the scratchpad
+   - Claude Code / `omp` bridge: `{ "decision": "block", "reason": "..." }`
+5. If all items are checked or Status is `DONE` (or `BLOCKED`, halting further automatic retries when an external blocker is recorded), outputs `{}` (normal stop); completed (`DONE`) scratchpads are removed automatically
 6. Opportunistically cleans up stale scratchpad files older than 24 hours
 
 **Bounded:** `loop_limit: 10` in hooks.json caps automatic re-invocations.
@@ -152,21 +155,22 @@ IN_PROGRESS
 
 **Who creates the scratchpad:**
 
-- The agent, guided by `.claude/rules/grind-loop-protocol.mdc` (always-on rule)
-- Grind-loop commands such as `/lift-class`, `/full-report`, `/verify-decompiler-batch`, `/hunt-execute`, `/batch-audit`, and `/scan`
-- Skills `batch-lift` and `verify-decompiled` reference the protocol at their iteration points
+- The agent, guided by [`.claude/rules/grind-loop-protocol.md`](../rules/grind-loop-protocol.md) (mirrored at `.cursor/rules/grind-loop-protocol.mdc`)
+- Grind-loop commands such as `/lift-class`, `/full-report`, `/hunt-execute`, `/batch-audit`, and `/scan`
+- Skill `batch-lift` (and `helpers/omp_grind_live_proof_pad.py` for live `omp` verification)
 
 **Timeout:** 5s
 
 ### sessionEnd -- cleanup-workspace.py
 
-Fires when a conversation ends. Delegates to `helpers.cleanup_workspace.cleanup_workspace()` to remove stale workspace artifacts accumulated during the session.
+Fires when a conversation ends. Resolves `(workspace_root, agent_dir)` via `resolve_hook_workspace_and_agent()` and delegates to `helpers.cleanup_workspace.cleanup_workspace(..., workspace_root=..., agent_dir=...)` to remove stale workspace artifacts accumulated during the session without ever touching unrelated checkouts when a detached extraction directory has no `.claude/` folder.
 
-**What it cleans:**
+**What it cleans (scoped to `eff_agent_dir`):**
 
-- **Workspace run directories** in `.claude/workspace/` older than the configured threshold
+- **Workspace run directories** in `<agent_dir>/workspace/` older than the configured threshold
 - **Agent state files** (e.g., code-lifter class state JSONs) older than the threshold
-- **Stale cache entries** via `helpers.cache.evict_stale()`
+- **Stale cache entries** via `helpers.cache.evict_stale(cache_root=eff_agent_dir / "cache")`
+- **Old persisted findings** via `helpers.findings_store.purge_old_findings(..., db_path=eff_agent_dir / "cache" / "findings.db")`
 
 **Configuration:** Age threshold is `hooks.workspace_cleanup_age_hours` in `config/defaults.json` (default: 48 hours). The hook converts this to days for the helper's API.
 

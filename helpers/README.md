@@ -117,9 +117,16 @@ All connections enforce `PRAGMA query_only = ON`.
 | Operation | Helper | Module |
 |-----------|--------|--------|
 | Open per-module analysis DB | `open_individual_analysis_db(db_path)` | `individual_analysis_db` |
-| Read PE imports (v3 table / JSON fallback) | `db.get_imports()` | `individual_analysis_db` |
-| Read globals (v3 table) | `db.get_globals()` | `individual_analysis_db` |
-| Open tracking DB (module index) | `open_analyzed_files_db(db_path)` | `analyzed_files_db` |
+| Read PE imports (v3/v4 table / JSON fallback) | `db.get_imports()` | `individual_analysis_db` |
+| Read globals (v3/v4 table) | `db.get_globals()` | `individual_analysis_db` |
+| Read compressed segments / bytes (v4) | `db.get_segments()`, `db.get_segment_at_ea(ea)`, `db.read_segment_bytes(ea, size)` | `individual_analysis_db` |
+| Lookup function by unsigned 64-bit EA | `db.get_function_by_address(ea)`, `db.get_function_containing_ea(ea)` | `individual_analysis_db` |
+| Query relational xrefs | `db.get_function_xrefs(...)` | `individual_analysis_db` |
+| Signed SQLite <-> unsigned 64-bit EA | `to_unsigned_ea(val)`, `to_sqlite_int64(ea)` | `individual_analysis_db` |
+| Check real Hex-Rays pseudocode | `has_real_decompiled(code)`, `is_decompilation_failure(code)` | `individual_analysis_db` |
+| Partition errors vs `hexrays_warning` | `partition_analysis_diagnostics(raw)` | `individual_analysis_db` |
+| Extract MSVC RTTI / C++ vtable classes | `parse_vtable_context_classes(vtable_contexts)` | `individual_analysis_db` |
+| Open tracking DB (13-col module index) | `open_analyzed_files_db(db_path)` (`get_complete()`, `get_failed()`) | `analyzed_files_db` |
 | Resolve DB path from module name | `resolve_db_path_auto(db_path)` | `db_paths` |
 | Resolve tracking DB path | `resolve_tracking_db_auto(workspace)` | `db_paths` |
 | Infer workspace from analysis DB | `workspace_root_from_analysis_db(db_path)` | `db_paths` |
@@ -145,7 +152,8 @@ Look up, search, filter, and batch-resolve functions.
 | DB-authoritative function id | `lookup_db_function_id(db, name)` | `function_resolver` |
 | Command preflight CLI | `python helpers/validate_command_args.py <cmd> --module <name> [--workspace-root PATH] --json` | `validate_command_args` |
 | Filter application-only functions | `filter_application_functions(index)` | `function_index` |
-| Check if function is library code | `is_library_function(entry)` | `function_index` |
+| Check library / FLIRT boilerplate (`FLIRT_LIB`) | `is_library_function(entry)`, `is_flirt_lib(entry)`, `get_library_tag(entry)` | `function_index` |
+| Resolve `.cpp` / `.asm` files | `resolve_function_file(...)`, `resolve_asm_file(...)`, `get_asm_files(entry)` | `function_index` |
 
 ### API Classification
 
@@ -182,6 +190,8 @@ Query pre-computed module fingerprints (noise ratio, API surface, complexity).
 | Load profile for a DB | `load_profile_for_db(db_path)` | `module_profile` |
 | Load all module profiles | `load_all_profiles(workspace)` | `module_profile` |
 | Get noise ratio (library %) | `get_noise_ratio(profile)` | `module_profile` |
+| Get FLIRT library count / ratio | `get_flirt_lib_count(profile)`, `get_flirt_lib_ratio(profile)` | `module_profile` |
+| Get structural `/GS` cookie coverage | `get_gs_cookie_coverage(profile)` | `module_profile` |
 | Get technology flags | `get_technology_flags(profile)` | `module_profile` |
 
 ### param_risk
@@ -417,11 +427,23 @@ Multi-step workflow handoff and agent orchestration.
 | Prepare workspace step | `prepare_step(run_dir, step)` | `workspace_bootstrap` |
 | Complete workspace step | `complete_step(run_dir, step, data)` | `workspace_bootstrap` |
 | Validate workspace run | `validate_workspace_run(run_dir)` | `workspace_validation` |
-| Resolve session ID | `resolve_session_id()` | `session_utils` |
-| Get scratchpad path | `scratchpad_path(session_id)` | `session_utils` |
+| Resolve session ID | `resolve_session_id(stdin_data)` | `session_utils` |
+| Resolve hook `(workspace_root, agent_dir)` | `resolve_hook_workspace_and_agent(stdin_data, default_agent_dir)` | `session_utils` |
+| Get scratchpad path | `scratchpad_path(session_id, agent_dir=None)` | `session_utils` |
 | Agent base class | `AgentBase` | `agent_common` |
 | Agent orchestrator | `AgentOrchestrator` | `agent_common` |
 | Hierarchical config loader | `load_config()` | `config` |
+
+### Oh My Pi (`omp`) Integration
+
+Launchers, lifecycle hook bridges, and JSON-RPC v2 host-tool dispatchers for [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`). See [`../docs/omp.md`](../docs/omp.md) and [`../docs/omp_host_tools.md`](../docs/omp_host_tools.md).
+
+| Operation | Helper | Module |
+|-----------|--------|--------|
+| Build & apply `.omp/` launch plan + NTFS junctions | `build_launch_plan()`, `apply_plan()`, `discovery_link_plan()` | `deepextract_omp` |
+| JSON-RPC v2 client & 13-tool host dispatcher | `OmpRpcClient`, `HostToolDispatcher`, `run_host_tool(..., workspace_root=)` | `omp_rpc_client` |
+| Bridge `omp` extension events to `hooks.json` | `resolve_runtime_layout()`, `run_bridge_event()` | `omp_claude_hooks_bridge` |
+| Deterministic grind scratchpad proof CLI | `python .claude/helpers/omp_grind_live_proof_pad.py --session-id <id>` | `omp_grind_live_proof_pad` |
 
 ### Standalone Scripts
 
@@ -505,5 +527,5 @@ Detailed documentation for the database subpackages:
 | [Skill Authoring Guide](../docs/skill_authoring_guide.md) | Section 7: Helper Integration Reference |
 | [Command Authoring Guide](../docs/command_authoring_guide.md) | Section 4: Python Execution Context |
 | [Agent Authoring Guide](../docs/agent_authoring_guide.md) | Section 4: Shared Utilities |
-| [Error Handling Convention](../../.cursor/rules/error-handling-convention.mdc) | Layered error handling rules |
-| [JSON Output Convention](../../.cursor/rules/json-output-convention.mdc) | stdout/stderr separation rules |
+| [Error Handling Convention](../rules/error-handling-convention.md) | Layered error handling rules (`.cursor/rules/error-handling-convention.mdc` twin) |
+| [JSON Output Convention](../rules/json-output-convention.md) | stdout/stderr separation rules (`.cursor/rules/json-output-convention.mdc` twin) |

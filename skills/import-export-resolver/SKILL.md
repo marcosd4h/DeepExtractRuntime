@@ -42,17 +42,19 @@ call chains.
 
 ### SQLite Databases (primary)
 
-- `imports` table (schema v3) or `file_info.imports` JSON -- PE import
-  table. Use `db.get_imports()` for a flat row per imported function.
-  Nested JSON still has `module_name` + `functions[]` with
-  `function_name`, `is_delay_loaded`, `ordinal`. `is_api_set` means
-  resolved name != raw name (including a `.dll` suffix), not "API-set DLL".
+- `imports` table (Schema v3/v4) or `file_info.imports` JSON -- PE import
+  table. Use `db.get_imports()` for a flat 13-key row per imported function.
+  Schema v4 widens uniqueness to `UNIQUE(module_name, mangled_name, iat_ea)`
+  and populates non-null rebased `.didat` slot EAs (`iat_ea`) on delay-load
+  imports. `is_api_set` means resolved name != raw name (including a `.dll`
+  suffix), not "API-set DLL".
 - `file_info.exports` -- PE export table (JSON). Each entry has
-  `function_name`, `ordinal`, `is_forwarded`, `forwarded_to`.
+  `function_name`, `ordinal`, `is_forwarded`, `forwarded_to` (`json_safety`
+  truncation sentinels are skipped automatically via `is_json_sentinel_dict`).
 - `analyzed_files.db` -- tracking DB for module discovery.
 
-See [data_format_reference.md](../docs/data_format_reference.md) and
-[file_info_format_reference.md](../docs/file_info_format_reference.md)
+See [data_format_reference.md](../../docs/data_format_reference.md) and
+[file_info_format_reference.md](../../docs/file_info_format_reference.md)
 for full JSON schemas.
 
 ### Finding a Module DB
@@ -74,11 +76,15 @@ python .claude/skills/import-export-resolver/scripts/query_function.py --functio
 python .claude/skills/import-export-resolver/scripts/query_function.py --function CreateProcessW --direction export --json
 
 python .claude/skills/import-export-resolver/scripts/query_function.py --function HeapAlloc --direction both --json
+
+# Detached extraction root (or explicit tracking DB):
+python .claude/skills/import-export-resolver/scripts/query_function.py --function CreateProcessW --workspace-root <extraction> --json
+python .claude/skills/import-export-resolver/scripts/query_function.py --function CreateProcessW --db <extraction>/extracted_dbs/analyzed_files.db --json
 ```
 
 Output includes: list of exporting modules (with ordinal and forwarder
-info) and list of importing modules (with source DLL and delay-load
-status).
+info) and list of importing modules (with source DLL, delay-load
+status, and Schema v3/v4 `iat_ea` slot address).
 
 ### build_index.py -- Build Cross-Module Import/Export Index
 
@@ -258,8 +264,8 @@ For programmatic use without the script wrappers:
 ## Additional Resources
 
 - [README.md](README.md) -- CLI usage examples and output format
-- [data_format_reference.md](../docs/data_format_reference.md) -- DB schema
-- [file_info_format_reference.md](../docs/file_info_format_reference.md) -- PE imports/exports JSON schema
+- [data_format_reference.md](../../docs/data_format_reference.md) -- DB schema
+- [file_info_format_reference.md](../../docs/file_info_format_reference.md) -- PE imports/exports JSON schema
 - Related: [callgraph-tracer](../callgraph-tracer/SKILL.md) (code xrefs),
   [generate-re-report](../generate-re-report/SKILL.md) (import categorization),
   [map-attack-surface](../map-attack-surface/SKILL.md) (exports as entry points)

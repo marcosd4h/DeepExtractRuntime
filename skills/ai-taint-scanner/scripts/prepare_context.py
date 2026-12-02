@@ -57,6 +57,8 @@ from _common import (
     status_message,
 )
 from helpers.batch_operations import batch_extract_function_data
+from helpers.function_index.index import is_library_function
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.script_runner import run_skill_script
 
 
@@ -319,7 +321,8 @@ def _enrich_must_read_nodes(
                     max_nesting = max(max_nesting, depth)
 
             sig = func.function_signature or ""
-            code = func.decompiled_code or ""
+            raw_code = func.decompiled_code or ""
+            code = raw_code if has_real_decompiled(raw_code) else ""
             param_count = infer_param_count(sig, code)
 
             enrichments[node_key] = {
@@ -405,6 +408,8 @@ def _preload_code(
     for name, fid in name_to_ids.items():
         data = raw.get(fid)
         if data:
+            if not has_real_decompiled(data.get("decompiled_code")):
+                data = {**data, "decompiled_code": None, "has_decompiled": False}
             node_key = f"{target_module}::{name}"
             result[node_key] = data
 
@@ -796,7 +801,8 @@ def _print_human_readable(result: dict) -> None:
     if preloaded:
         print(f"  Pre-loaded code for {len(preloaded)} functions (depth 0+1)")
         for key in sorted(preloaded):
-            code = preloaded[key].get("decompiled_code", "")
+            raw_code = preloaded[key].get("decompiled_code", "")
+            code = raw_code if has_real_decompiled(raw_code) else ""
             lines = len(code.splitlines()) if code else 0
             print(f"    {key}: {lines} lines")
         print()

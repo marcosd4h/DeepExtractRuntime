@@ -1,0 +1,38 @@
+# general profile: module triage, function explanation, classification, callgraph, and light audits.
+#
+# Usage:
+#   omp --mode rpc --cwd <project_root> \
+#     --session-dir <project_root>/work/omp/transcripts \
+#     --model openrouter/z-ai/glm-5.3-flash \
+#     --config .claude/config/omp/profiles/general.yml
+#
+# Requires OPENROUTER_API_KEY in the environment or config/secrets.env.
+
+modelRoles:
+  default: openrouter/z-ai/glm-5.3-flash
+  smol: openrouter/z-ai/glm-5.3-flash
+
+defaultThinkingLevel: high
+
+# Unattended operation: tier prompts never stall an automated run.
+tools:
+  approvalMode: yolo
+
+# Force RPC-neutral background defaults through the --config overlay.
+async:
+  enabled: true
+bash:
+  autoBackground:
+    enabled: true
+
+retry:
+  enabled: true
+  maxRetries: 5
+  baseDelayMs: 500
+  maxDelayMs: 120000
+  modelFallback: true
+  fallbackRevertPolicy: cooldown-expiry
+  fallbackChains:
+    default:
+      - openrouter/z-ai/glm-5.3-flash
+      - openrouter/deepseek/deepseek-v4.1-flash

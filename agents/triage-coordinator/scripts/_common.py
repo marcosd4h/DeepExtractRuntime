@@ -47,6 +47,7 @@ from helpers.db_paths import (  # noqa: E402
     resolve_module_db_auto as _resolve_module_db_auto,
     resolve_tracking_db_auto as _resolve_tracking_db_auto,
 )
+from helpers.individual_analysis_db.records import parse_vtable_context_classes  # noqa: E402
 
 _AGENT_BASE = AgentBase(
     default_timeout=int(get_config_value("triage.step_timeout_seconds", 180))
@@ -327,8 +328,7 @@ def get_module_characteristics(db_path: str) -> ModuleCharacteristics:
                     chars.com_density += 1
                 if any(x in mangled for x in ("RuntimeClassImpl", "ComPtr", "WRL")):
                     chars.com_density += 1
-                vtable = parse_json_safe(func.vtable_contexts)
-                if isinstance(vtable, list) and vtable:
+                if bool(parse_vtable_context_classes(func.vtable_contexts)):
                     chars.com_density += 1
 
                 # Dispatch detection (uses shared DISPATCH_KEYWORDS from api_taxonomy)

@@ -158,7 +158,8 @@ def generate_triage(db_path: str, app_only: bool = False, *, no_cache: bool = Fa
             ],
         }
 
-        cache_result(db_path, "triage_summary", data, params=params)
+        if not no_cache:
+            cache_result(db_path, "triage_summary", data, params=params)
         return data
 
 

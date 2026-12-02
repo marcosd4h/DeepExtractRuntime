@@ -153,11 +153,15 @@ Source: `simple_outbound_xrefs` classified for sync/memory/file APIs. `global_va
 
 ### 6. Complexity Assessment
 
-Source: `assembly_code` (instruction/branch/call counts), `loop_analysis` (loop count, cyclomatic complexity), `stack_frame` (sizes, exception handler). Includes `has_syscall` for direct syscall detection.
+Source: `assembly_code` (instruction/branch/call counts), `loop_analysis` (loop count, cyclomatic complexity, `chunk_count`, intra-function `switches`), `stack_frame` v2 (`local_vars_size`, `args_size`, `has_gs_cookie`, `canary_evidence`, `exception_handler`, `exception_handlers`), and `file_info` mitigations (`pe_image_base`, `ida_image_base`, `load_config.security_cookie`, CFG/XFG pointers). Includes `has_syscall` for direct syscall detection.
 
 ### 7. Neighboring Context
 
-Source: Functions sharing the same `ClassName::` prefix. Direct callees/callers from xrefs.
+Source: Functions sharing the same `ClassName::` prefix, vtable classes extracted via `parse_vtable_context_classes` (`rtti_vtable` + MSVC ABI-validated `reconstructed_classes`), and direct callees/callers from xrefs.
+
+### 8. Data Quality
+
+Source: `analysis_errors` partitioned via `partition_analysis_diagnostics()` so benign Hex-Rays warnings (`stage == "hexrays_warning"`) are reported under `analysis_warnings` / `warning_count` without falsely flagging `has_issues = true` (which reflects hard extraction errors only).
 
 ## Direct Helper Module Access
 

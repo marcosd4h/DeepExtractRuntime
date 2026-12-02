@@ -12,7 +12,21 @@ from typing import Any, Iterable, Optional, Set
 import warnings
 
 from ..sql_utils import LIKE_ESCAPE, escape_like
-from .records import FileInfoRecord, FunctionRecord, FunctionWithModuleInfo, Page
+from .records import (
+    DECOMPILATION_FAILURE_SQL_FILTER,
+    DECOMPILATION_FAILURE_SQL_MATCH,
+    FileInfoRecord,
+    FunctionRecord,
+    FunctionWithModuleInfo,
+    Page,
+    UINT64_MASK,
+    UINT64_MOD,
+    is_json_sentinel_dict,
+    parse_json_safe,
+    parse_vtable_context_classes,
+    to_sqlite_int64,
+    to_unsigned_ea,
+)
 
 # Backward-compat aliases for internal use
 _escape_like = escape_like
@@ -23,19 +37,21 @@ _SQL_VAR_BATCH = 500
 
 FILE_INFO_TABLE = "file_info"
 FUNCTIONS_TABLE = "functions"
+FUNCTION_XREFS_TABLE = "function_xrefs"
 SCHEMA_VERSION_TABLE = "schema_version"
-# v3 relational complement tables (additive to the JSON blob columns in
-# file_info). Present on v3-fresh DBs; absent on v1 and empty on
-# v3-migrated DBs (created-but-empty).
+# v3/v4 relational complement tables (additive to the JSON blob columns in
+# file_info). Present on v3/v4-fresh DBs; absent on v1 and empty on
+# migrated DBs (created-but-empty).
 IMPORTS_TABLE = "imports"
 GLOBALS_TABLE = "globals"
+SEGMENTS_TABLE = "segments"
+MAX_SEGMENT_DECOMPRESS_BYTES: int = 512 * 1024 * 1024
 # Set-driven schema-version gate. The producer bumped the analysis DB
-# schema from v1 to v3; v2 is the intermediate migration. The gate
-# accepts any version in the set and only warns for versions strictly
-# greater than the latest known one. LATEST_KNOWN_SCHEMA_VERSION is
-# DERIVED from the set (max) so a future bump cannot forget a separate
-# LATEST constant.
-ACCEPTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3})
+# schema from v1 through v4. The gate accepts any version in the set
+# and only warns for versions strictly greater than the latest known
+# one. LATEST_KNOWN_SCHEMA_VERSION is DERIVED from the set (max) so a
+# future bump cannot forget a separate LATEST constant.
+ACCEPTED_SCHEMA_VERSIONS: frozenset[int] = frozenset({1, 2, 3, 4})
 LATEST_KNOWN_SCHEMA_VERSION: int = max(ACCEPTED_SCHEMA_VERSIONS)
 
 # Full get_imports() row. Table path and JSON fallback MUST emit this
@@ -91,20 +107,81 @@ def import_source_dll(row: dict[str, Any]) -> str:
 
 
 def _parse_ea(value: Any) -> Optional[int]:
-    """Parse a table int or JSON hex ``address`` string into an EA int."""
-    if value is None:
-        return None
-    if isinstance(value, int):
-        return value
-    if isinstance(value, str):
-        text = value.strip()
-        if not text:
-            return None
-        try:
-            return int(text, 16) if text[:2].lower() == "0x" else int(text, 10)
-        except ValueError:
-            return None
-    return None
+    """Parse a table int or JSON hex/decimal ``address`` string into an unsigned 64-bit EA."""
+    return to_unsigned_ea(value)
+
+
+def _normalize_end_ea(
+    start_u64: int,
+    raw_end_u64: int,
+    size_hint: Optional[int] = None,
+) -> int:
+    """Normalize an exclusive end EA in ``[0, 2^64]``.
+
+    When a segment or function ends at ``0x10000000000000000`` (``2^64``),
+    its stored two's-complement end EA wraps to ``0``.
+    """
+    if raw_end_u64 == 0 and start_u64 > 0:
+        if size_hint is None or (
+            size_hint > 0 and start_u64 + size_hint == UINT64_MOD
+        ):
+            return UINT64_MOD
+    return raw_end_u64
+
+
+def _decompress_segment_blob(
+    name: str,
+    blob: bytes,
+    virtual_size: int,
+    compression: str,
+) -> bytes:
+    """Decompress a segment blob with strict size, truncation, and codec checks."""
+    import zlib
+
+    if virtual_size < 0 or virtual_size > MAX_SEGMENT_DECOMPRESS_BYTES:
+        raise RuntimeError(
+            f"Segment {name!r} virtual_size {virtual_size} outside allowed bounds "
+            f"[0, {MAX_SEGMENT_DECOMPRESS_BYTES}]"
+        )
+    norm_comp = (compression or "").strip().lower()
+    if norm_comp not in ("zlib", "none", ""):
+        raise RuntimeError(
+            f"Unsupported compression codec {compression!r} for segment {name!r}"
+        )
+    if norm_comp in ("none", ""):
+        if len(blob) > virtual_size:
+            raise RuntimeError(
+                f"Uncompressed segment {name!r} size {len(blob)} exceeds "
+                f"virtual_size {virtual_size}"
+            )
+        return blob
+    if not blob:
+        if virtual_size == 0:
+            return b""
+        raise RuntimeError(
+            f"Compressed segment {name!r} has empty blob for virtual_size {virtual_size}"
+        )
+    try:
+        decomp = zlib.decompressobj()
+        out = decomp.decompress(blob, virtual_size + 1)
+        if decomp.unconsumed_tail or len(out) > virtual_size:
+            raise RuntimeError(
+                f"Decompressed segment {name!r} exceeds virtual_size {virtual_size}"
+            )
+        flushed = decomp.flush()
+    except zlib.error as exc:
+        raise RuntimeError(
+            f"Corrupt zlib stream for segment {name!r}: {exc}"
+        ) from exc
+    if flushed:
+        out += flushed
+    if not decomp.eof or decomp.unused_data or len(out) > virtual_size:
+        raise RuntimeError(
+            f"Invalid or truncated zlib stream for segment {name!r} "
+            f"(eof={decomp.eof}, unused={len(decomp.unused_data)}, "
+            f"len={len(out)}, virtual_size={virtual_size})"
+        )
+    return out
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -229,6 +306,10 @@ class IndividualAnalysisDB:
         self._query_lock = threading.Lock()
         self._file_info_columns: set[str] | None = None
         self._function_columns: set[str] | None = None
+        self._segments_lock = threading.Lock()
+        self._segments_meta_cache: list[dict[str, Any]] | None = None
+        self._segment_data_cache: dict[int, bytes] = {}
+        self._cfg_guard_eas_cache: frozenset[int] | None = None
 
     def __enter__(self) -> "IndividualAnalysisDB":
         self._ensure_open()
@@ -252,6 +333,10 @@ class IndividualAnalysisDB:
         return self._db_path
 
     def close(self) -> None:
+        with self._segments_lock:
+            self._segments_meta_cache = None
+            self._segment_data_cache.clear()
+            self._cfg_guard_eas_cache = None
         if self._conn is not None:
             self._conn.close()
             self._conn = None
@@ -366,7 +451,7 @@ class IndividualAnalysisDB:
             return []
         result: list[dict[str, Any]] = []
         for imp in imports_data:
-            if not isinstance(imp, dict):
+            if not isinstance(imp, dict) or is_json_sentinel_dict(imp):
                 continue
             source_dll = (
                 imp.get("module_name")
@@ -419,7 +504,7 @@ class IndividualAnalysisDB:
                 is_api_set=module_is_api_set,
                 raw_name=entry,
             )
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or is_json_sentinel_dict(entry):
             return None
         if require_function_keys and "functions" in entry:
             return None
@@ -435,6 +520,11 @@ class IndividualAnalysisDB:
         raw_name = entry.get("raw_name")
         raw_name_mangled = entry.get("raw_name_mangled")
         signature = entry.get("function_signature_extended")
+        raw_ea = (
+            entry.get("iat_ea")
+            if entry.get("iat_ea") is not None
+            else entry.get("address")
+        )
         return _empty_import_row(
             name=fn,
             source_dll=source_dll,
@@ -445,7 +535,7 @@ class IndividualAnalysisDB:
             is_delay_loaded=_as_bool(entry.get("is_delay_loaded")),
             mangled_name=mangled_name,
             ordinal=_as_ordinal(entry.get("ordinal")),
-            iat_ea=_parse_ea(entry.get("iat_ea") if "iat_ea" in entry else entry.get("address")),
+            iat_ea=_parse_ea(raw_ea),
             function_signature_extended=(
                 signature if isinstance(signature, str) and signature else None
             ),
@@ -514,16 +604,19 @@ class IndividualAnalysisDB:
             ea = row["ea"]
             size = row["size"]
             name = row["name"]
-            if ea is None or not isinstance(ea, int):
+            if ea is None or isinstance(ea, bool) or not isinstance(ea, int):
                 continue
-            if size is None or not isinstance(size, int) or size <= 0:
+            if size is None or isinstance(size, bool) or not isinstance(size, int) or size <= 0:
                 continue
             if not isinstance(name, str) or not name:
+                continue
+            addr = to_unsigned_ea(ea)
+            if addr is None:
                 continue
             result.append(
                 {
                     "name": name,
-                    "address": ea,
+                    "address": addr,
                     "size": size,
                     "section": row["section"] if isinstance(row["section"], str) else "",
                     "writable": _as_bool(row["writable"]),
@@ -534,6 +627,396 @@ class IndividualAnalysisDB:
                     ),
                 }
             )
+        return result
+
+    def _load_segments_meta(self) -> list[dict[str, Any]]:
+        """Load and cache raw segment metadata rows with unsigned 64-bit bounds."""
+        if self._segments_meta_cache is not None:
+            return self._segments_meta_cache
+        if not self._has_table(SEGMENTS_TABLE):
+            with self._segments_lock:
+                self._segments_meta_cache = []
+                return []
+        rows = self._fetch_rows(
+            f"SELECT seg_index, name, start_ea, end_ea, virtual_size, "
+            f"perm, seg_type, compression, data_blob "
+            f"FROM {SEGMENTS_TABLE} ORDER BY seg_index",
+            (),
+        )
+        loaded: list[dict[str, Any]] = []
+        for row in rows:
+            start_u64 = to_unsigned_ea(row["start_ea"])
+            raw_end_u64 = to_unsigned_ea(row["end_ea"])
+            if start_u64 is None or raw_end_u64 is None:
+                continue
+            vsize = int(row["virtual_size"])
+            end_u64 = _normalize_end_ea(start_u64, raw_end_u64, vsize)
+            loaded.append({
+                "seg_index": int(row["seg_index"]),
+                "name": row["name"] or "",
+                "start_ea": start_u64,
+                "end_ea": end_u64,
+                "virtual_size": vsize,
+                "perm": int(row["perm"]),
+                "seg_type": int(row["seg_type"]),
+                "compression": (
+                    row["compression"] if row["compression"] is not None else "zlib"
+                ),
+                "data_blob": (
+                    bytes(row["data_blob"]) if row["data_blob"] is not None else b""
+                ),
+            })
+        with self._segments_lock:
+            if self._segments_meta_cache is None:
+                self._segments_meta_cache = loaded
+            return self._segments_meta_cache
+
+    def _get_decompressed_segment_data(self, seg: dict[str, Any]) -> bytes:
+        """Decompress and memoize a segment's raw byte payload."""
+        seg_idx = seg["seg_index"]
+        with self._segments_lock:
+            cached = self._segment_data_cache.get(seg_idx)
+        if cached is not None:
+            return cached
+        data = _decompress_segment_blob(
+            seg["name"],
+            seg["data_blob"],
+            seg["virtual_size"],
+            seg["compression"],
+        )
+        with self._segments_lock:
+            self._segment_data_cache[seg_idx] = data
+        return data
+
+    def get_segments(self, *, decompress: bool = False) -> list[dict[str, Any]]:
+        """Return stored segment entries from the v4 ``segments`` table.
+
+        Returns ``[]`` on pre-v4 databases where the ``segments`` table is
+        absent. ``start_ea`` and ``end_ea`` are normalized to unsigned 64-bit
+        EAs (with ``2^64``-ending segments represented as ``1 << 64``). When
+        *decompress* is ``True``, each entry also includes bounded-decompressed
+        ``data`` bytes.
+        """
+        meta = self._load_segments_meta()
+        result: list[dict[str, Any]] = []
+        for seg in meta:
+            entry = dict(seg)
+            if decompress:
+                entry["data"] = self._get_decompressed_segment_data(seg)
+            result.append(entry)
+        return result
+
+    def get_segment_at_ea(
+        self,
+        ea: int | str,
+        *,
+        decompress: bool = False,
+    ) -> Optional[dict[str, Any]]:
+        """Return the segment entry containing *ea* (``start_ea <= ea < end_ea``)."""
+        ea_u64 = to_unsigned_ea(ea)
+        if ea_u64 is None:
+            return None
+        for seg in self._load_segments_meta():
+            if seg["start_ea"] <= ea_u64 < seg["end_ea"]:
+                entry = dict(seg)
+                if decompress:
+                    entry["data"] = self._get_decompressed_segment_data(seg)
+                return entry
+        return None
+
+    def read_segment_bytes(self, ea: int | str, size: int) -> Optional[bytes]:
+        """Read up to *size* virtual bytes starting at *ea* from stored segments.
+
+        Returns ``None`` when *ea* is unmapped or the ``segments`` table is absent.
+        """
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise ValueError(f"size must be a non-negative integer, got {size!r}")
+        ea_u64 = to_unsigned_ea(ea)
+        if ea_u64 is None:
+            return None
+        first_seg = self.get_segment_at_ea(ea_u64, decompress=False)
+        if first_seg is None:
+            return None
+        if size == 0:
+            return b""
+
+        chunks: list[bytes] = []
+        cur_ea = ea_u64
+        rem = size
+        seg: Optional[dict[str, Any]] = first_seg
+        while seg is not None and rem > 0:
+            seg_start = seg["start_ea"]
+            seg_end = seg["end_ea"]
+            span = seg_end - seg_start
+            raw = self._get_decompressed_segment_data(seg)
+            offset = cur_ea - seg_start
+            avail = span - offset
+            if avail <= 0:
+                break
+            take = min(rem, avail)
+            end_off = offset + take
+            if end_off <= len(raw):
+                chunk = raw[offset:end_off]
+            elif offset >= len(raw):
+                chunk = b"\x00" * take
+            else:
+                chunk = raw[offset:] + (b"\x00" * (end_off - len(raw)))
+            chunks.append(chunk)
+            rem -= take
+            cur_ea += take
+            if rem <= 0:
+                break
+            next_seg = self.get_segment_at_ea(cur_ea, decompress=False)
+            if next_seg is None or next_seg["start_ea"] != cur_ea:
+                break
+            seg = next_seg
+
+        return b"".join(chunks)
+
+    _LOAD_CONFIG_GUARD_KEYS: tuple[str, ...] = (
+        "guard_cf_check_function",
+        "guard_cf_dispatch",
+        "guard_xfg_check_function",
+        "guard_xfg_dispatch",
+        "guard_xfg_table_dispatch",
+    )
+
+    def get_cfg_guard_target_eas(self) -> frozenset[int]:
+        """Resolve PE LoadConfig CFG/XFG indirect-call guard target code EAs.
+
+        Dereferences the five guard function-pointer slots from
+        ``file_info.load_config`` via stored ``segments`` bytes (Schema v4),
+        falling back to matching ``inbound_xrefs`` ``source_ea`` against those
+        LoadConfig pointer-slot EAs on pre-v4 DBs where ``segments`` is absent.
+        Works identically on symbolicated and stripped (``sub_*``) binaries.
+        """
+        with self._segments_lock:
+            if self._cfg_guard_eas_cache is not None:
+                return self._cfg_guard_eas_cache
+
+        from .records import parse_json_safe
+
+        if not self._has_table(FILE_INFO_TABLE):
+            with self._segments_lock:
+                self._cfg_guard_eas_cache = frozenset()
+            return frozenset()
+
+        fi_cols = self._get_file_info_columns()
+        raw_lc = self.get_file_info_field("load_config") if "load_config" in fi_cols else None
+        lc = parse_json_safe(raw_lc)
+        if not isinstance(lc, dict):
+            with self._segments_lock:
+                self._cfg_guard_eas_cache = frozenset()
+            return frozenset()
+
+        pe_base = to_unsigned_ea(self.get_file_info_field("pe_image_base")) if "pe_image_base" in fi_cols else None
+        ida_base = to_unsigned_ea(self.get_file_info_field("ida_image_base")) if "ida_image_base" in fi_cols else None
+        rebase_delta = (
+            ((ida_base - pe_base) & UINT64_MASK)
+            if (pe_base is not None and ida_base is not None and ida_base != pe_base)
+            else 0
+        )
+
+        slot_eas: set[int] = set()
+        for key in self._LOAD_CONFIG_GUARD_KEYS:
+            ea = to_unsigned_ea(lc.get(key))
+            if ea is not None and ea != 0:
+                slot_eas.add((ea + rebase_delta) & UINT64_MASK)
+        if not slot_eas:
+            with self._segments_lock:
+                self._cfg_guard_eas_cache = frozenset()
+            return frozenset()
+
+        ptr_size = 8
+        raw_dd = self.get_file_info_field("data_directories") if "data_directories" in fi_cols else None
+        dd = parse_json_safe(raw_dd)
+        pe_hdr_raw = self.get_file_info_field("pe_header_blob") if "pe_header_blob" in fi_cols else None
+        pe_hdr = bytes(pe_hdr_raw) if pe_hdr_raw is not None else None
+        if isinstance(dd, dict):
+            if dd.get("machine") in (0x014C, 0x01C0, 0x01C4) or dd.get("is_pe32_plus") is False:
+                ptr_size = 4
+        elif pe_hdr and len(pe_hdr) >= 0x40:
+            e_lfanew = int.from_bytes(pe_hdr[0x3C:0x40], "little", signed=False)
+            if (
+                e_lfanew + 26 <= len(pe_hdr)
+                and pe_hdr[e_lfanew : e_lfanew + 4] == b"PE\x00\x00"
+            ):
+                opt_magic = int.from_bytes(
+                    pe_hdr[e_lfanew + 24 : e_lfanew + 26],
+                    "little",
+                    signed=False,
+                )
+                if opt_magic == 0x10B:
+                    ptr_size = 4
+
+        targets: set[int] = set()
+        unresolved_slots: set[int] = set()
+        for slot_ea in slot_eas:
+            raw = self.read_segment_bytes(slot_ea, ptr_size)
+            if raw is not None and len(raw) == ptr_size:
+                target_ea = int.from_bytes(raw, "little", signed=False)
+                if target_ea != 0:
+                    targets.add(target_ea)
+            else:
+                unresolved_slots.add(slot_ea)
+
+        if unresolved_slots and self._has_table(FUNCTIONS_TABLE):
+            query = (
+                f"SELECT * FROM {FUNCTIONS_TABLE} "
+                "WHERE inbound_xrefs IS NOT NULL AND inbound_xrefs != '' "
+                "AND inbound_xrefs NOT LIKE '[]%' AND inbound_xrefs NOT LIKE 'null%'"
+            )
+            for func in self._fetch_all_functions(query, ()):
+                f_ea = func.start_address
+                if f_ea is None:
+                    continue
+                xrefs = parse_json_safe(func.inbound_xrefs)
+                if not isinstance(xrefs, list):
+                    continue
+                for xr in xrefs:
+                    if isinstance(xr, dict) and to_unsigned_ea(xr.get("source_ea")) in unresolved_slots:
+                        targets.add(f_ea)
+                        break
+
+        resolved = frozenset(targets)
+        with self._segments_lock:
+            self._cfg_guard_eas_cache = resolved
+        return resolved
+
+    def get_function_by_address(self, ea: int | str) -> Optional[FunctionRecord]:
+        """Look up a function by exact start effective address across v1-v4 DBs."""
+        ea_u64 = to_unsigned_ea(ea)
+        if ea_u64 is None:
+            return None
+        ea_s64 = to_sqlite_int64(ea_u64)
+        cols = self._get_function_columns()
+        if "function_address" in cols:
+            query = (
+                f"SELECT * FROM {FUNCTIONS_TABLE} "
+                "WHERE function_address = ? ORDER BY function_id LIMIT 1"
+            )
+            return self._fetch_one_function(query, (ea_s64,))
+        query = f"SELECT * FROM {FUNCTIONS_TABLE} WHERE function_id = ?"
+        return self._fetch_one_function(query, (ea_s64,))
+
+    def get_function_containing_ea(self, ea: int | str) -> Optional[FunctionRecord]:
+        """Return the narrowest function whose ``[start_ea, end_ea)`` contains *ea*."""
+        ea_u64 = to_unsigned_ea(ea)
+        if ea_u64 is None:
+            return None
+        cols = self._get_function_columns()
+        if "function_address" not in cols or "function_end_address" not in cols:
+            return self.get_function_by_address(ea_u64)
+        ea_s64 = to_sqlite_int64(ea_u64)
+        query = (
+            f"SELECT * FROM {FUNCTIONS_TABLE} "
+            "WHERE function_address IS NOT NULL "
+            "AND function_end_address IS NOT NULL "
+            "AND ("
+            "(function_address <= function_end_address "
+            "AND function_address <= ? AND ? < function_end_address) "
+            "OR "
+            "(function_address > function_end_address "
+            "AND (? >= function_address OR ? < function_end_address))"
+            ")"
+        )
+        candidates = self._fetch_all_functions(
+            query, (ea_s64, ea_s64, ea_s64, ea_s64)
+        )
+        matches: list[tuple[int, int, FunctionRecord]] = []
+        for rec in candidates:
+            if rec.function_address is None or rec.function_end_address is None:
+                continue
+            eff_end = _normalize_end_ea(
+                rec.function_address,
+                rec.function_end_address,
+                rec.function_size,
+            )
+            if rec.function_address <= ea_u64 < eff_end:
+                matches.append(
+                    (eff_end - rec.function_address, rec.function_address, rec)
+                )
+        if not matches:
+            return None
+        matches.sort(key=lambda item: (item[0], item[1], item[2].function_id))
+        return matches[0][2]
+
+    def get_function_xrefs(
+        self,
+        *,
+        source_id: Optional[int] = None,
+        target_id: Optional[int] = None,
+        target_name: Optional[str] = None,
+        direction: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
+        """Query normalized cross-references from the ``function_xrefs`` table.
+
+        Returns ``[]`` when the ``function_xrefs`` table is absent.
+        """
+        if not self._has_table(FUNCTION_XREFS_TABLE):
+            return []
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source_id is not None:
+            clauses.append("source_id = ?")
+            params.append(to_sqlite_int64(source_id))
+        if target_id is not None:
+            clauses.append("target_id = ?")
+            params.append(to_sqlite_int64(target_id))
+        if target_name is not None:
+            clauses.append("target_name = ? COLLATE NOCASE")
+            params.append(target_name)
+        if direction is not None:
+            norm_dir = direction.strip().lower()
+            if norm_dir not in ("inbound", "outbound"):
+                raise ValueError(
+                    f"Invalid direction {direction!r}; expected 'inbound' or 'outbound'"
+                )
+            clauses.append("direction = ?")
+            params.append(norm_dir)
+
+        query = f"SELECT * FROM {FUNCTION_XREFS_TABLE}"
+        if clauses:
+            query += " WHERE " + " AND ".join(clauses)
+        query += " ORDER BY rowid"
+        rows = self._fetch_rows(query, params)
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            cols = set(row.keys())
+            result.append({
+                "id": (
+                    int(row["id"])
+                    if "id" in cols and row["id"] is not None
+                    else None
+                ),
+                "source_id": (
+                    to_unsigned_ea(row["source_id"])
+                    if "source_id" in cols
+                    else None
+                ),
+                "target_id": (
+                    to_unsigned_ea(row["target_id"])
+                    if "target_id" in cols
+                    else None
+                ),
+                "target_name": (
+                    row["target_name"] or ""
+                    if "target_name" in cols
+                    else ""
+                ),
+                "target_module": (
+                    row["target_module"] if "target_module" in cols else None
+                ),
+                "function_type": (
+                    int(row["function_type"])
+                    if "function_type" in cols and row["function_type"] is not None
+                    else 0
+                ),
+                "xref_type": row["xref_type"] if "xref_type" in cols else None,
+                "direction": (
+                    row["direction"] or "" if "direction" in cols else ""
+                ),
+            })
         return result
 
     def get_function_by_id(self, function_id: int) -> Optional[FunctionRecord]:
@@ -589,6 +1072,25 @@ class IndividualAnalysisDB:
             return 0
         return int(rows[0]["count"])
 
+    def _allowed_function_order_columns(self) -> set[str]:
+        allowed = {
+            "function_id",
+            "function_name",
+            "function_signature",
+            "mangled_name",
+            "created_at",
+        }
+        func_cols = self._get_function_columns()
+        for v3_col in (
+            "function_address",
+            "function_end_address",
+            "function_size",
+            "function_flags",
+        ):
+            if v3_col in func_cols:
+                allowed.add(v3_col)
+        return allowed
+
     def search_functions(
         self,
         name_contains: Optional[str] = None,
@@ -603,13 +1105,7 @@ class IndividualAnalysisDB:
     ) -> list[FunctionRecord]:
         clauses: list[str] = []
         params: list[Any] = []
-        allowed_order = {
-            "function_id",
-            "function_name",
-            "function_signature",
-            "mangled_name",
-            "created_at",
-        }
+        allowed_order = self._allowed_function_order_columns()
         if order_by not in allowed_order:
             raise ValueError(
                 f"Invalid order_by column: {order_by!r}. "
@@ -629,9 +1125,9 @@ class IndividualAnalysisDB:
                 clauses.append("function_signature LIKE ?" + _LIKE_ESCAPE)
             params.append(f"%{_escape_like(signature_contains)}%")
         if has_decompiled_code is True:
-            clauses.append("decompiled_code IS NOT NULL AND decompiled_code != ''")
+            clauses.append(f"({DECOMPILATION_FAILURE_SQL_FILTER})")
         elif has_decompiled_code is False:
-            clauses.append("(decompiled_code IS NULL OR decompiled_code = '')")
+            clauses.append(f"({DECOMPILATION_FAILURE_SQL_MATCH})")
         if has_dangerous_apis is True:
             clauses.append(
                 "dangerous_api_calls IS NOT NULL AND dangerous_api_calls != '' "
@@ -729,7 +1225,7 @@ class IndividualAnalysisDB:
         cols = ", ".join(self._SLIM_COLUMNS)
         query = (
             f"SELECT {cols} FROM {FUNCTIONS_TABLE} "
-            "WHERE decompiled_code IS NOT NULL AND decompiled_code != '' "
+            f"WHERE {DECOMPILATION_FAILURE_SQL_FILTER} "
             "ORDER BY function_id"
         )
         return self._fetch_rows(query, ())
@@ -865,46 +1361,26 @@ class IndividualAnalysisDB:
         """Extract class names from ``vtable_contexts`` across all functions.
 
         Returns a mapping of ``{class_name: [function_id, ...]}`` built by
-        parsing every non-null ``vtable_contexts`` JSON blob.
-
-        The method inspects both the legacy ``class_name`` / ``class`` keys
-        and the current ``reconstructed_classes`` list of C++ declaration
-        strings (``"class Foo::Bar { ... }"``).  Primitive type names
-        produced by the decompiler (``void``, ``bool``, etc.) are filtered.
+        validating every non-empty ``vtable_contexts`` JSON blob via
+        :func:`parse_vtable_context_classes`. Function IDs are deduplicated
+        per class while preserving table order.
         """
-        import re
-        from .records import parse_json_safe
-
-        _CLS_RE = re.compile(r"^(?:class|struct)\s+([\w:]+(?:::[\w:]+)*)")
-
         query = (
             f"SELECT function_id, vtable_contexts FROM {FUNCTIONS_TABLE} "
             "WHERE vtable_contexts IS NOT NULL AND vtable_contexts != '' "
+            "AND vtable_contexts NOT LIKE '[]%' "
             "AND vtable_contexts NOT LIKE 'null%'"
         )
         rows = self._fetch_rows(query, ())
         classes: dict[str, list[int]] = {}
+        seen_per_class: dict[str, set[int]] = {}
         for row in rows:
-            vtables = parse_json_safe(row["vtable_contexts"])
-            if not vtables or not isinstance(vtables, list):
-                continue
-            for entry in vtables:
-                if not isinstance(entry, dict):
-                    continue
-                # Legacy keys (class_name / class)
-                cls = entry.get("class_name") or entry.get("class") or ""
-                if cls and cls not in self._VTABLE_NOISE:
-                    classes.setdefault(cls, []).append(row["function_id"])
-                    continue
-                # Current format: reconstructed_classes list
-                for cls_text in entry.get("reconstructed_classes", []):
-                    if not isinstance(cls_text, str):
-                        continue
-                    m = _CLS_RE.match(cls_text.strip())
-                    if m:
-                        name = m.group(1)
-                        if name not in self._VTABLE_NOISE:
-                            classes.setdefault(name, []).append(row["function_id"])
+            fid = row["function_id"]
+            for cls_name in parse_vtable_context_classes(row["vtable_contexts"]):
+                seen_ids = seen_per_class.setdefault(cls_name, set())
+                if fid not in seen_ids:
+                    seen_ids.add(fid)
+                    classes.setdefault(cls_name, []).append(fid)
         return classes
 
     def get_dangerous_api_ranking(
@@ -961,14 +1437,14 @@ class IndividualAnalysisDB:
         query = (
             f"SELECT "
             f"COUNT(*) AS total_functions, "
-            f"SUM(CASE WHEN decompiled_code IS NOT NULL "
-            f"AND decompiled_code != '' THEN 1 ELSE 0 END) AS decompiled_count, "
+            f"SUM(CASE WHEN {DECOMPILATION_FAILURE_SQL_FILTER} THEN 1 ELSE 0 END) AS decompiled_count, "
             f"SUM(CASE WHEN dangerous_api_calls IS NOT NULL "
             f"AND dangerous_api_calls != '' "
             f"AND dangerous_api_calls NOT LIKE '[]%' "
             f"AND dangerous_api_calls NOT LIKE 'null%' THEN 1 ELSE 0 END) AS dangerous_api_count, "
             f"SUM(CASE WHEN vtable_contexts IS NOT NULL "
             f"AND vtable_contexts != '' "
+            f"AND vtable_contexts NOT LIKE '[]%' "
             f"AND vtable_contexts NOT LIKE 'null%' THEN 1 ELSE 0 END) AS vtable_function_count, "
             f"SUM(CASE WHEN assembly_code IS NOT NULL "
             f"AND assembly_code != '' THEN 1 ELSE 0 END) AS has_assembly_count "
@@ -1061,13 +1537,7 @@ class IndividualAnalysisDB:
 
         ``order_by`` is validated against an allowlist of column names.
         """
-        _ALLOWED_ORDER = {
-            "function_id",
-            "function_name",
-            "function_signature",
-            "mangled_name",
-            "created_at",
-        }
+        _ALLOWED_ORDER = self._allowed_function_order_columns()
         if order_by not in _ALLOWED_ORDER:
             raise ValueError(
                 f"Invalid order_by column: {order_by!r}. "
@@ -1084,9 +1554,9 @@ class IndividualAnalysisDB:
             clauses.append("function_name LIKE ? COLLATE NOCASE" + _LIKE_ESCAPE)
             params.append(f"%{_escape_like(name_contains)}%")
         if has_decompiled_code is True:
-            clauses.append("decompiled_code IS NOT NULL AND decompiled_code != ''")
+            clauses.append(f"({DECOMPILATION_FAILURE_SQL_FILTER})")
         elif has_decompiled_code is False:
-            clauses.append("(decompiled_code IS NULL OR decompiled_code = '')")
+            clauses.append(f"({DECOMPILATION_FAILURE_SQL_MATCH})")
         if has_dangerous_apis is True:
             clauses.append(
                 "dangerous_api_calls IS NOT NULL AND dangerous_api_calls != '' "
@@ -1263,6 +1733,8 @@ class IndividualAnalysisDB:
 
     @staticmethod
     def _row_to_file_info(row: sqlite3.Row) -> FileInfoRecord:
+        cols = set(row.keys())
+        raw_blob = row["pe_header_blob"] if "pe_header_blob" in cols else None
         return FileInfoRecord(
             file_path=row["file_path"],
             base_dir=row["base_dir"],
@@ -1296,6 +1768,11 @@ class IndividualAnalysisDB:
             exception_info=row["exception_info"],
             load_config=row["load_config"],
             analysis_timestamp=row["analysis_timestamp"],
+            pe_image_base=to_unsigned_ea(row["pe_image_base"]) if "pe_image_base" in cols else None,
+            ida_image_base=to_unsigned_ea(row["ida_image_base"]) if "ida_image_base" in cols else None,
+            pe_header_blob=bytes(raw_blob) if raw_blob is not None else None,
+            data_directories=row["data_directories"] if "data_directories" in cols else None,
+            tls_directory=row["tls_directory"] if "tls_directory" in cols else None,
         )
 
     def _row_to_function(self, row: sqlite3.Row) -> FunctionRecord:
@@ -1327,9 +1804,13 @@ class IndividualAnalysisDB:
             loop_analysis=row["loop_analysis"],
             analysis_errors=row["analysis_errors"],
             created_at=row["created_at"],
-            function_address=row["function_address"] if address_present else None,
+            function_address=(
+                to_unsigned_ea(row["function_address"]) if address_present else None
+            ),
             function_end_address=(
-                row["function_end_address"] if "function_end_address" in cols else None
+                to_unsigned_ea(row["function_end_address"])
+                if "function_end_address" in cols
+                else None
             ),
             function_size=row["function_size"] if "function_size" in cols else None,
             function_flags=row["function_flags"] if "function_flags" in cols else None,

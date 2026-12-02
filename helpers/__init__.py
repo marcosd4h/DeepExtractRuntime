@@ -38,6 +38,14 @@ Standalone scripts:
                            Run directly:  python .claude/helpers/select_backward_traces.py --dossier <path> [--json]
     ipc_index_inspect.py    -- IPC index diagnostics (COM/RPC/WinRT server counts, module attribution, edge counts).
                            Run directly:  python .claude/helpers/ipc_index_inspect.py --summary [--json]
+    deepextract_omp.py      -- Portable oh-my-pi (omp) launcher, discovery linker, and runtime manifest builder.
+                           Run directly:  python .claude/helpers/deepextract_omp.py --project <dir> -- [omp args]
+    omp_claude_hooks_bridge.py -- Structural Claude/Cursor hooks.json bridge for oh-my-pi (omp) extensions.
+                           Run directly:  python .claude/helpers/omp_claude_hooks_bridge.py run --event <evt>
+    omp_grind_live_proof_pad.py -- Session-scoped grind-loop scratchpad helper for live omp verification.
+                           Run directly:  python .claude/helpers/omp_grind_live_proof_pad.py --session-id <id>
+    omp_rpc_client.py       -- JSON-RPC v2 client and 13-tool HostToolDispatcher for omp --mode rpc.
+                           Run directly:  python .claude/helpers/omp_rpc_client.py --self-test
 
 All public symbols are lazily imported on first access to avoid loading
 all 30+ submodules when only a few are needed.
@@ -72,22 +80,47 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "LATEST_KNOWN_SCHEMA_VERSION": (".individual_analysis_db", None),
     "IMPORT_ROW_KEYS": (".individual_analysis_db", None),
     "GLOBALS_ROW_KEYS": (".individual_analysis_db", None),
+    "SEGMENTS_TABLE": (".individual_analysis_db", None),
+    "FUNCTION_XREFS_TABLE": (".individual_analysis_db", None),
+    "MAX_SEGMENT_DECOMPRESS_BYTES": (".individual_analysis_db", None),
+    "DECOMPILATION_FAILURE_EXACT": (".individual_analysis_db", None),
+    "DECOMPILATION_FAILURE_PREFIX": (".individual_analysis_db", None),
+    "DECOMPILATION_FAILURE_SQL_FILTER": (".individual_analysis_db", None),
+    "DECOMPILATION_FAILURE_SQL_MATCH": (".individual_analysis_db", None),
+    "to_unsigned_ea": (".individual_analysis_db", None),
+    "to_sqlite_int64": (".individual_analysis_db", None),
+    "is_decompilation_failure": (".individual_analysis_db", None),
+    "has_real_decompiled": (".individual_analysis_db", None),
+    "is_json_sentinel_dict": (".individual_analysis_db", None),
+    "is_analysis_warning": (".individual_analysis_db", None),
+    "partition_analysis_diagnostics": (".individual_analysis_db", None),
+    "parse_vtable_context_classes": (".individual_analysis_db", None),
+    "IDA_FUNC_LIB": (".individual_analysis_db", None),
+    "IDA_FUNC_THUNK": (".individual_analysis_db", None),
+    "is_vtable_slot_function": (".individual_analysis_db", None),
     "strip_ea_prefix": (".assembly_prefix", None),
     "strip_ea_prefix_multiline": (".assembly_prefix", None),
     "has_ea_prefix": (".assembly_prefix", None),
     # function_index
+    "LIBRARY_TAGS": (".function_index", None),
     "add_app_only_argument": (".function_index", None),
     "build_id_map": (".function_index", None),
     "compute_stats": (".function_index", None),
     "filter_application_functions": (".function_index", None),
     "filter_decompiled": (".function_index", None),
     "filter_by_library": (".function_index", None),
+    "get_address": (".function_index", None),
+    "get_asm_files": (".function_index", None),
     "get_function_id": (".function_index", None),
     "get_files": (".function_index", None),
+    "get_library_tag": (".function_index", None),
     "get_library_tag_for_function": (".function_index", None),
+    "get_primary_asm_file": (".function_index", None),
+    "get_primary_file": (".function_index", None),
     "has_assembly": (".function_index", None),
     "has_decompiled": (".function_index", None),
     "is_application_function": (".function_index", None),
+    "is_flirt_lib": (".function_index", None),
     "is_library_function": (".function_index", None),
     "list_extracted_modules": (".function_index", None),
     "load_all_function_indexes": (".function_index", None),
@@ -96,6 +129,7 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "lookup_function": (".function_index", None),
     "search_index": (".function_index", None),
     "apply_db_function_ids": (".function_index", None),
+    "resolve_asm_file": (".function_index", None),
     "resolve_function_batch": (".function_index", None),
     "resolve_function_file": (".function_index", None),
     "resolve_module_dir": (".function_index", None),
@@ -196,9 +230,14 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "load_profile_for_db": (".module_profile", None),
     "get_noise_ratio": (".module_profile", None),
     "get_technology_flags": (".module_profile", None),
+    "get_flirt_lib_count": (".module_profile", None),
+    "get_flirt_lib_ratio": (".module_profile", None),
+    "get_gs_cookie_coverage": (".module_profile", None),
     # session_utils
     "read_hook_input": (".session_utils", None),
     "resolve_session_id": (".session_utils", None),
+    "sanitize_session_id": (".session_utils", None),
+    "resolve_hook_workspace_and_agent": (".session_utils", None),
     "scratchpad_path": (".session_utils", None),
     "SCRATCHPADS_DIR": (".session_utils", None),
     # batch_operations

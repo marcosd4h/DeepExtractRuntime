@@ -27,6 +27,7 @@ from _common import (
 from helpers.cache import cache_result, get_cached
 from helpers.callgraph import CallGraph
 from helpers.errors import db_error_handler, safe_parse_args
+from helpers.function_index.index import is_library_function
 from helpers.json_output import emit_json
 
 
@@ -68,7 +69,7 @@ def analyze_topology(db_path: str, app_only: bool = False, *, no_cache: bool = F
     function_index = load_index_for_db(db_path)
     library_names: set[str] = set()
     if function_index:
-        library_names = {k for k, v in function_index.items() if v.get("library") is not None}
+        library_names = {k for k, v in function_index.items() if is_library_function(v)}
 
     # --- Entry points and exports ---
     entry_ids = set()
@@ -209,7 +210,8 @@ def analyze_topology(db_path: str, app_only: bool = False, *, no_cache: bool = F
         "export_count": len(entry_ids),
     }
 
-    cache_result(db_path, "analyze_topology", result, params=params)
+    if not no_cache:
+        cache_result(db_path, "analyze_topology", result, params=params)
     return result
 
 
@@ -230,7 +232,8 @@ def format_topology_report(result: dict, top_n: int = 10) -> str:
         lines.append("| Entry Point | Reachable Functions | Coverage |")
         lines.append("|---|---|---|")
         for e in entry_reach[:top_n]:
-            lines.append(f"| `{e['name']}` | {e['reachable_count']} | {e['reachable_pct']} |")
+            ename = e.get("function_name", e.get("name", "?"))
+            lines.append(f"| `{ename}` | {e['reachable_count']} | {e['reachable_pct']} |")
         if len(entry_reach) > top_n:
             lines.append(f"| _... {len(entry_reach) - top_n} more_ | | |")
         lines.append("")
@@ -241,7 +244,8 @@ def format_topology_report(result: dict, top_n: int = 10) -> str:
         lines.append(f"### Dead Code Candidates ({len(dead)} functions)\n")
         lines.append("Functions with zero inbound references that are not exports/entries:\n")
         for d in dead[:top_n]:
-            lines.append(f"- `{d['name']}`")
+            dname = d.get("function_name", d.get("name", "?"))
+            lines.append(f"- `{dname}`")
         if len(dead) > top_n:
             lines.append(f"- _... and {len(dead) - top_n} more_")
         lines.append("")
@@ -252,7 +256,8 @@ def format_topology_report(result: dict, top_n: int = 10) -> str:
         lines.append(f"### Leaf Functions ({len(leaves)})\n")
         lines.append("Functions with zero outbound calls:\n")
         for l in leaves[:top_n]:
-            lines.append(f"- `{l['name']}`")
+            lname = l.get("function_name", l.get("name", "?"))
+            lines.append(f"- `{lname}`")
         if len(leaves) > top_n:
             lines.append(f"- _... and {len(leaves) - top_n} more_")
         lines.append("")
@@ -276,7 +281,8 @@ def format_topology_report(result: dict, top_n: int = 10) -> str:
         lines.append("| Function | Inbound | Outbound | Paths Through |")
         lines.append("|---|---|---|---|")
         for b in bottlenecks[:top_n]:
-            lines.append(f"| `{b['name']}` | {b['inbound']} | {b['outbound']} | {b['paths_through']} |")
+            bname = b.get("function_name", b.get("name", "?"))
+            lines.append(f"| `{bname}` | {b['inbound']} | {b['outbound']} | {b['paths_through']} |")
         lines.append("")
 
     # Call depth
@@ -286,7 +292,8 @@ def format_topology_report(result: dict, top_n: int = 10) -> str:
         lines.append("| Entry Point | Max Depth |")
         lines.append("|---|---|")
         for d in max_depths[:top_n]:
-            lines.append(f"| `{d['name']}` | {d['max_depth']} |")
+            dname = d.get("function_name", d.get("name", "?"))
+            lines.append(f"| `{dname}` | {d['max_depth']} |")
         lines.append("")
 
     return "\n".join(lines)

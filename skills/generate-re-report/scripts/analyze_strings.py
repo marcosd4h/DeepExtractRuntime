@@ -118,7 +118,8 @@ def analyze_strings(db_path: str, *, no_cache: bool = False) -> dict:
         "top_referenced": all_entries[:30],
     }
 
-    cache_result(db_path, "analyze_strings", result)
+    if not no_cache:
+        cache_result(db_path, "analyze_strings", result)
     return result
 
 

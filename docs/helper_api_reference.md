@@ -5,39 +5,70 @@ This reference documents the public API for the 30+ modules in `.claude/helpers/
 ## 1. Database Access
 
 ### individual_analysis_db
-Provides read-only access to per-binary analysis SQLite databases.
+Provides read-only access (`?mode=ro` + `PRAGMA query_only = ON`) to per-binary analysis SQLite databases across Schema versions `{1, 2, 3, 4}`.
 
 - **IndividualAnalysisDB**(db_path: str)
   - `get_file_info()` -> FileInfoRecord
-  - `get_imports()` -> list[dict]  (flat PE import rows; v3 `imports` table or `file_info.imports` JSON)
-  - `get_globals()` -> list[dict]  (`name`, `address`, `size`, `section`, `writable`, `access_types`)
-  - `get_function_by_id(func_id: int)` -> FunctionRecord
-  - `get_function_by_name(name: str)` -> FunctionRecord
-  - `search_functions(name_contains: str, limit: int = 50, offset: int = 0)` -> Page[FunctionRecord]
-  - `get_all_functions(limit: int = 100, offset: int = 0)` -> Page[FunctionRecord]
-- **FunctionRecord**(dataclass)
-  - Fields: `function_id`, `function_name`, `mangled_name`, `function_signature`, `decompiled_code`, `assembly_code`, plus v3 `function_address` / `function_end_address` / `function_size` / `function_flags`
-  - `start_address`: v3 `function_address`, or v1 `function_id`, or `None` when a v3 address column exists but is NULL
+  - `get_file_info_field(field: str)` -> Any
+  - `get_imports()` -> list[dict] (`IMPORT_ROW_KEYS` 13-key flat PE import rows; v3/v4 `imports` table or `file_info.imports` JSON fallback)
+  - `get_globals()` -> list[dict] (`name`, `address` unsigned 64-bit EA, `size`, `section`, `writable`, `access_types`)
+  - `get_segments(decompress: bool = False)` -> list[dict] (v4 `segments` table; `[]` on pre-v4 DBs; unsigned `start_ea`/`end_ea`)
+  - `get_segment_at_ea(ea: int, *, decompress: bool = False)` -> dict | None (locates segment containing unsigned 64-bit `ea`, supporting `2^63` sign wrap and `2^64` exclusive end)
+  - `read_segment_bytes(ea: int, size: int)` -> bytes | None (bounds-checked `zlib` decompression capped at `MAX_SEGMENT_DECOMPRESS_BYTES = 512 MiB`)
+  - `get_cfg_guard_target_eas()` -> frozenset[int] (dereferences PE `file_info.load_config` CFG/XFG indirect-call guard pointer slots via v4 `segments`, with `inbound_xrefs` `source_ea` fallback on pre-v4 DBs)
+  - `get_function_by_id(func_id: int)` -> FunctionRecord | None
+  - `get_function_by_name(name: str)` -> list[FunctionRecord]
+  - `get_function_by_mangled_name(mangled_name: str)` -> FunctionRecord | None
+  - `get_function_by_address(ea: int)` -> FunctionRecord | None (matches unsigned 64-bit start EA on v3/v4 `function_address` or v1 `function_id`)
+  - `get_function_containing_ea(ea: int)` -> FunctionRecord | None (two's-complement signed SQL prefilter + unsigned `[0, 2^64]` range match across user and kernel x64 addresses)
+  - `get_function_xrefs(*, source_id: int | None = None, target_id: int | None = None, target_name: str | None = None, direction: str | None = None)` -> list[dict] (queries relational `function_xrefs` table)
+  - `get_vtable_classes()` -> dict[str, list[int]] (maps class names extracted via `parse_vtable_context_classes` to deduplicated `function_id` lists; skips `'[]%'`)
+  - `get_functions_by_vtable_class(class_name: str)` -> list[FunctionRecord]
+  - `search_functions(name_contains: str = ..., *, has_decompiled: bool | None = None, limit: int = 50, offset: int = 0)` -> list[FunctionRecord] (uses `DECOMPILATION_FAILURE_SQL_FILTER` / `DECOMPILATION_FAILURE_SQL_MATCH`)
+  - `get_functions_paginated(page: int = 1, page_size: int = 100, *, order_by: str = "function_id", has_decompiled: bool | None = None)` -> Page[FunctionRecord] (allowlisted `order_by`)
+  - `get_decompiled_functions_slim()` -> list[dict] (excludes all decompilation failure sentinels)
+  - `compute_stats()` -> dict (counts functions, real decompilations, vtable functions excluding `'[]%'`, loops, dangerous APIs)
+  - `execute_safe_select(sql: str, params: tuple = ())` -> list[sqlite3.Row]
+- `open_individual_analysis_db(db_path: str | Path)` -> IndividualAnalysisDB (context manager)
+- `reject_db_mutation(db_path: str | Path)` -- raises RuntimeError if a caller attempts write operations against an analysis DB
 - `import_function_name(row)` / `import_source_dll(row)` -- shared readers for flat import rows
-- `strip_ea_prefix(line)` / `strip_ea_prefix_multiline(asm)` -- remove v3 `0x<EA>` assembly prefixes
-- `function_record_to_extract_dict(func)` / `EXTRACT_ROW_KEYS` -- canonical extract payload (`helpers.extract_payload`)
-- `lookup_db_function_id(db, name)` -- unique DB id or `None`
-- `apply_db_function_ids(entries, workspace_root=)` / `resolve_function_batch(..., workspace_root=)`
-- Name-resolve CLIs take `--workspace-root` (`find_module_db.py`, `lookup_function.py`, `resolve_function_file.py`, `validate_command_args.py`, `unified_search.py --all`)
+- **Record & Schema v4 / v0.9.16 Helpers (`helpers.individual_analysis_db.records`)**:
+  - `to_unsigned_ea(value: Any)` -> int | None -- converts signed SQLite two's-complement 64-bit integers (`[-2^63, 2^63 - 1]`) or hex strings to unsigned 64-bit EAs (`[0, 2^64 - 1]`); Constants: `UINT64_MASK`, `INT64_SIGN_BIT`, `UINT64_MOD`
+  - `to_sqlite_int64(value: int)` -> int -- converts unsigned 64-bit EAs (`>= 2^63`) to signed SQLite `int64` bind parameters
+  - `DECOMPILATION_FAILURE_EXACT`, `DECOMPILATION_FAILURE_PREFIX`, `DECOMPILATION_FAILURE_SQL_FILTER`, `DECOMPILATION_FAILURE_SQL_MATCH`
+  - `is_decompilation_failure(code: str | None)` -> bool / `has_real_decompiled(code: str | None)` -> bool -- authoritative check rejecting `None`, empty/whitespace strings, and all 6 Hex-Rays failure sentinel forms
+  - `is_json_sentinel_dict(obj: Any)` -> bool -- detects `json_safety` truncation/metadata dicts (`_truncated`, `_serialization_metadata`, `_error`)
+  - `is_analysis_warning(entry: Any)` -> bool / `partition_analysis_diagnostics(raw_or_list: Any)` -> `tuple[list[dict], list[dict]]` -- separates `(errors, warnings)` so benign `{"stage": "hexrays_warning", ...}` diagnostics are not counted as hard errors
+  - `parse_vtable_context_classes(vtable_contexts: Any)` -> list[str] -- two-tier class extractor prioritizing `rtti_vtable["class_name"]` and enforcing ISO C++ (`[class.virtual]`, `[temp.mem]/3`) + MSVC ABI vtable slot grammar on `reconstructed_classes`
+  - `is_vtable_slot_function(func: FunctionRecord, *, guard_target_eas: Collection[int] = ())` -> bool -- structural C++ virtual-slot predicate using PE LoadConfig guard target EAs, IDA `function_flags` (`IDA_FUNC_LIB = 0x04`, `IDA_FUNC_THUNK = 0x80`), IDA demangled signatures, and MSVC C++ ABI access/template encodings
+- **FunctionRecord**(dataclass)
+  - Fields: `function_id`, `function_name`, `mangled_name`, `function_signature`, `function_signature_extended`, `decompiled_code`, `assembly_code`, `inbound_xrefs`, `outbound_xrefs`, `simple_inbound_xrefs`, `simple_outbound_xrefs`, `vtable_contexts`, `global_var_accesses`, `dangerous_api_calls`, `string_literals`, `stack_frame`, `loop_analysis`, `analysis_errors`, plus v3/v4 `function_address` (unsigned EA), `function_end_address` (unsigned EA), `function_size`, `function_flags`
+  - `start_address`: unsigned 64-bit EA from v3/v4 `function_address`, v1 `function_id`, or `None` when the v3/v4 address column exists as `NULL`
 - **FileInfoRecord**(dataclass)
-  - Fields: `file_name`, `file_hash`, `architecture`, `security_features`, `exports`, `entry_points`, `tls_callbacks`
+  - Fields: `file_name`, `md5_hash`, `sha256_hash`, `security_features`, `exports`, `entry_point`, `tls_callbacks`, `load_config`, plus v4 `pe_image_base` (unsigned EA), `ida_image_base` (unsigned EA), `pe_header_blob`, `data_directories`, `tls_directory` (`parsed_data_directories` / `parsed_tls_directory` cached properties; `None` on v1–v3 DBs)
 - **parse_json_safe**(data: str | dict | None) -> dict | list | None
   - Parses JSON strings from DB columns into Python objects.
+- `strip_ea_prefix(line)` / `strip_ea_prefix_multiline(asm)` -- remove v3/v4 `0x<EA>` assembly prefixes (`helpers.assembly_prefix`)
+- `function_record_to_extract_dict(func)` / `EXTRACT_ROW_KEYS` -- canonical 18-key extract payload stripping legacy `has_canary` while preserving v2 `has_gs_cookie` + `canary_evidence` (`helpers.extract_payload`)
+- `lookup_db_function_id(db, name)` -- unique DB id or `None`
+- `apply_db_function_ids(entries, workspace_root=)` / `resolve_function_batch(..., workspace_root=)`
+- Name-resolve CLIs take `--workspace-root` (`find_module_db.py`, `index_functions.py`, `lookup_function.py`, `resolve_function_file.py`, `query_function.py`, `validate_command_args.py`, `unified_search.py --all`)
 
 ### analyzed_files_db
-Manages the tracking database for all analyzed modules.
+Manages the tracking database (`analyzed_files.db`) for all analyzed modules (13-column v0.9.16 schema).
 
 - **AnalyzedFilesDB**(db_path: str)
+  - `get_all()` -> list[AnalyzedFileRecord]
   - `get_by_file_name(name: str)` -> list[AnalyzedFileRecord]
-  - `get_complete()` -> list[AnalyzedFileRecord]
-  - `get_by_hash(file_hash: str)` -> AnalyzedFileRecord | None
+  - `get_by_file_path(file_path: str)` -> AnalyzedFileRecord | None
+  - `get_by_status(status: str)` -> list[AnalyzedFileRecord]
+  - `get_complete()` / `get_pending()` / `get_analyzing()` / `get_failed()` -> list[AnalyzedFileRecord]
+  - `get_by_hash(*, md5: str | None = None, sha256: str | None = None)` -> list[AnalyzedFileRecord]
+  - `get_by_filters(*, status=None, extension=None, name_contains=None, run_id=None, failed_attempts=None)` -> list[AnalyzedFileRecord] (column-presence guarded for older tracking DBs)
+  - `get_analysis_db_path(file_path: str)` -> Path | None
+  - `get_cross_module_xrefs(function_name: str)` -> CrossModuleXrefResult
 - **AnalyzedFileRecord**(dataclass)
-  - Fields: `file_name`, `file_hash`, `analysis_db_path`, `status`, `created_at`
+  - Fields: `file_path`, `base_dir`, `file_name`, `file_extension`, `md5_hash`, `sha256_hash`, `analysis_db_path`, `status` (`PENDING` | `ANALYZING` | `COMPLETE` | `FAILED`), `analysis_flags`, `analysis_start_timestamp`, `analysis_completion_timestamp`, `run_id`, `failed_attempts`, plus `parsed_analysis_flags`
 
 ### db_paths
 Centralized resolution for database file paths.
@@ -61,19 +92,27 @@ Centralized resolution for database file paths.
 ## 2. Function Resolution
 
 ### function_index
-High-performance function-to-file resolution using `function_index.json`.
+High-performance function-to-file resolution using `function_index.json` (including v0.9.16 `address`, `asm_files`, and `is_flirt_lib` / `"FLIRT_LIB"`).
 
-- `load_function_index(module_name: str)` -> dict
-  - Loads the function index for a specific module (auto-detected workspace).
+- `LIBRARY_TAGS`: tuple of library tags (`"WIL"`, `"STL"`, `"WRL"`, `"CRT"`, `"ETW/TraceLogging"`, `"FLIRT_LIB"`).
+- `load_function_index(module_name: str, *, workspace_root: Path | None = None)` -> dict | None
+  - Loads the function index for a specific module.
 - `load_function_index_for_db(db_path: str | Path)` -> dict | None
   - Loads the sibling `extracted_code/<stem>/function_index.json` when
     *db_path* is under `extracted_dbs/`. Works for a detached extraction.
-- `lookup_function(index: dict, name: str)` -> dict | None
-  - Resolves a function name to its metadata (file, library tag, ID).
-- `filter_by_library(index: dict, functions: list[str])` -> list[str]
-  - Filters out functions tagged as library code (WIL, STL, CRT, etc.).
-- `is_application_function(index: dict, name: str)` -> bool
-  - Returns True if the function is not tagged as library code.
+- `lookup_function(function_name: str, module_name: str | None = None, *, workspace_root: Path | None = None)` -> list[dict]
+  - Resolves a function name across one or all modules, enriching `function_id` from the authoritative analysis DB.
+- `is_flirt_lib(entry: dict)` -> bool -- `True` when `entry.get("is_flirt_lib")` is set.
+- `get_library_tag(entry: dict)` -> str | None -- returns `entry["library"]`, or `"FLIRT_LIB"` when `is_flirt_lib(entry)` is `True`.
+- `is_library_function(entry: dict)` -> bool / `is_application_function(entry: dict)` -> bool -- unified library vs application predicates honoring both `library` and `is_flirt_lib`.
+- `get_address(entry: dict)` -> str | None -- returns v3/v4 hex start EA string (`"0x..."`) when present.
+- `get_files(entry: dict)` / `get_primary_file(entry: dict)` -- `.cpp` file list / primary `.cpp` filename.
+- `get_asm_files(entry: dict)` / `get_primary_asm_file(entry: dict)` -- `.asm` file list / primary `.asm` filename (handles both v0.9.16 `asm_files` and legacy `asm_file`).
+- `resolve_function_file(function_name: str, module_name: str | None = None, *, workspace_root: Path | None = None)` -> Path | None
+- `resolve_asm_file(function_name: str, module_name: str | None = None, *, workspace_root: Path | None = None)` -> Path | None
+- `filter_by_library(index: dict, *, library: str | None = None, app_only: bool = False, lib_only: bool = False)` -> dict
+- `filter_application_functions(function_index: dict)` -> dict
+- `compute_stats(index: dict)` -> dict (`total_functions`, `app_functions`, `library_functions`, `flirt_lib_count`, `library_breakdown`, `file_count`, `files`, `decompiled_count`, `assembly_count`, `no_decompiled_count`)
 
 ### function_resolver
 Unified function lookup across multiple modules.
@@ -199,10 +238,12 @@ Access to pre-computed module fingerprints.
 
 - `load_module_profile(module_dir: Path)` -> dict | None
 - `load_profile_for_db(db_path: Path)` -> dict | None
-  - Resolves `module_profile.json` from an analysis DB path. Prefers the
-    sibling `extracted_code/` of a detached extraction.
+  - Resolves `module_profile.json` from an analysis DB path. Prefers the sibling `extracted_code/<stem>/module_profile.json` and falls back to identity-verified `Path(db_path).parent / "module_profile.json"` when `--generate-cpp` was disabled.
 - `get_noise_ratio(profile: dict)` -> float
-- `get_technology_flags(profile: dict)` -> dict[str, bool] (e.g., `com`, `rpc`, `security`)
+- `get_flirt_lib_count(profile: dict)` -> int (v0.9.16 `library_profile.flirt_lib_count`, default `0`)
+- `get_flirt_lib_ratio(profile: dict)` -> float (v0.9.16 `library_profile.flirt_lib_ratio`, default `0.0`)
+- `get_gs_cookie_coverage(profile: dict)` -> float | None (v0.9.16 `security_posture.gs_cookie_coverage_pct`)
+- `get_technology_flags(profile: dict)` -> dict[str, bool] (e.g., `com`, `rpc`, `winrt`, `named_pipes`)
 
 ### batch_operations
 Efficient loading of multiple function records.
@@ -279,7 +320,7 @@ Integrity checking for analysis databases.
 - `quick_validate(db_path: str)` -> bool
 
 ### session_utils
-Session ID resolution and scratchpad path management.
+Session ID, detached hook workspace/agent resolution, and scratchpad path management.
 
 - `resolve_session_id(stdin_data: dict)` -> str
   - Resolves the current session ID from environment variables or the hook
@@ -288,8 +329,16 @@ Session ID resolution and scratchpad path management.
     2. `conversation_id` from stdin (Cursor)
     3. `session_id` from stdin (Claude Code)
     4. UUID4 fallback
-- `scratchpad_path(session_id: str)` -> Path
-  - Returns the path to the session-scoped scratchpad file.
+- `resolve_hook_workspace_and_agent(stdin_data: dict, default_agent_dir: Path)` -> tuple[Path, Path]
+  - Resolves `(workspace_root, agent_dir)` for lifecycle hooks across `.claude/` overlay workspaces, source checkouts, and standalone detached extraction directories (`stdin_data["cwd"]` / `workspace_roots`).
+- `scratchpad_path(session_id: str, agent_dir: Path | None = None)` -> Path
+  - Returns the path to the session-scoped scratchpad file (`<agent_dir>/hooks/scratchpads/{session_id}.md`).
+
+### cleanup_workspace
+Retention-based cleanup of stale workspace runs, triage state files, expired caches, and old findings.
+
+- `cleanup_workspace(older_than_days: int, dry_run: bool = False, workspace_root: Path | None = None, agent_dir: Path | None = None)` -> dict[str, int]
+  - Safely scopes cleanup (`runs_deleted`, `states_deleted`, `evict_stale(cache_root=...)`, `purge_old_findings(..., db_path=...)`) to `eff_agent_dir` without ever falling back to `_RUNTIME_ROOT` when an explicit detached `workspace_root` lacks `.claude/`.
 
 ## 9. Decompiled Code Parsing
 
@@ -537,18 +586,18 @@ Shared orchestration helpers for agent scripts.
 ## 16. Cross-Module Indexes
 
 ### import_export_index
-PE import/export table index across all analyzed modules for loader-level dependency resolution.
+PE import/export table index across all analyzed modules for loader-level dependency resolution (`_CACHE_VERSION = 3`).
 
 - **ExportEntry**(dataclass, frozen)
   - Fields: `module`, `db_path`, `name`, `ordinal`, `is_forwarded`, `forwarded_to`
 - **ImportEntry**(dataclass, frozen)
-  - Fields: `importing_module`, `source_module`, `function_name`, `is_delay_loaded`, `ordinal`
+  - Fields: `importing_module`, `source_module`, `function_name`, `is_delay_loaded`, `ordinal`, `iat_ea` (`int | None`, populated from Schema v3/v4 `imports.iat_ea` or `file_info.json` `address`, including Schema v4 `.didat` delay-load slots)
 - **ImportExportIndex** -- Queryable index (context manager).
-  - `__init__(tracking_db: str | None = None, workspace_root: str | Path | None = None, *, max_workers: int = 8)`
+  - `__init__(tracking_db: str | None = None, workspace_root: str | Path | None = None, *, max_workers: int = 8, no_cache: bool = False)`
   - `who_exports(function_name: str)` -> list[ExportEntry] -- Modules whose PE export table contains the function.
-  - `who_imports(function_name: str, *, source_module: str | None = None)` -> list[ImportEntry] -- Modules that import the function.
-  - `module_consumers(module_name: str)` -> dict[str, list[str]] -- Modules that import from *module_name*, grouped by importing module.
-  - `module_suppliers(module_name: str)` -> dict[str, list[str]] -- Modules that *module_name* imports from, grouped by supplier.
+  - `who_imports(function_name: str, *, source_module: str | None = None)` -> list[ImportEntry] -- Modules that import the function (preserves all distinct `iat_ea` IAT/`.didat` slots).
+  - `module_consumers(module_name: str)` -> dict[str, list[str]] -- Modules that import from *module_name*, grouped by importing module (function names deduplicated across dual IAT/`.didat` slots).
+  - `module_suppliers(module_name: str)` -> dict[str, list[str]] -- Modules that *module_name* imports from, grouped by supplier (function names deduplicated across dual IAT/`.didat` slots).
   - `resolve_forwarder_chain(module: str, function_name: str)` -> list[ExportEntry] -- Follows PE forwarded export chains to the final implementation.
   - `dependency_graph()` -> dict[str, set[str]] -- Module-to-module dependency edges from PE import tables.
   - `module_export_list(module_name: str)` -> list[ExportEntry] -- All exports for a module.
@@ -576,3 +625,33 @@ Centralized logging configuration for the runtime.
 
 - `configure_logging()` -> None
   - Sets up the `helpers` logger hierarchy with a stderr handler. Safe to call multiple times. Level controlled by `DEEPEXTRACT_LOG_LEVEL` environment variable (default `WARNING`).
+
+## 18. Oh My Pi (`omp`) Integration
+
+### deepextract_omp
+Launcher and workspace discovery linker for running `omp` (`oh-my-pi`) against DeepExtract extraction workspaces on Windows, Linux, and macOS (invoked via `bin/deepextract-omp` or `bin/deepextract-omp.cmd`).
+
+- `DEFAULT_SECRET_KEYS`: `("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY")`
+- `discovery_link_plan(project: Path, agent_dir: Path)` -> list[tuple[Path, Path, str]]
+  - Plans `<project>/.omp/{rules,agents,commands,skills}` links (when `<project>/.claude/<kind>` is absent) plus `<project>/.omp/extensions/claude-hooks-bridge.ts` and writes `<project>/.omp/.deepextract_runtime.json` (`version`, `agent_dir`, `project_root`, `python`, `managed_links`), using NTFS junctions / copies cleanly on unprivileged Windows.
+- `build_launch_plan(argv: list[str], *, cwd: Path | None = None, environ: Mapping[str, str] | None = None)` -> LaunchPlan
+- `apply_plan(plan: LaunchPlan)` -> int
+- `validate_models_document(data: Any, *, where: str)` -> None -- fail-closed schema validation for `config/omp/models.yml`.
+
+### omp_rpc_client
+Headless JSON-RPC v2 client (`omp --mode rpc`) and 13-tool DeepExtract host-tool dispatcher.
+
+- **OmpRpcClient** -- bidirectional JSONL RPC client supporting `prompt`, `prompt_and_wait`, `steer`, `follow_up`, `abort`, `get_state`, `set_model`, `set_thinking_level`, `new_session`, `get_session_stats`, `set_subagent_subscription`, `reply_host_tool_result`, and `close`.
+- **HostToolDispatcher**(runtime_dir: Path, *, workspace_root: Path | None = None, max_workers: int = 4)
+  - Registers and executes the 13 `deepextract_*` custom host tools (`modules`, `triage`, `search`, `function`, `xrefs`, `call_edges`, `dossier`, `entrypoints`, `exports`, `types`, `com`, `rpc`, `winrt`) in background threads.
+- `resolve_module_db(runtime_dir: Path, module: str, workspace_root: Path | None = None)` -> str
+- `build_tool_argv(tool_name: str, args: Mapping[str, Any], *, runtime_dir: Path, db_resolver=None, workspace_root: Path | None = None)` -> list[str]
+- `build_tool_argv_list(tool_name: str, args: Mapping[str, Any], *, runtime_dir: Path, db_resolver=None, workspace_root: Path | None = None)` -> list[list[str]] (`call_edges`: inbound `callers` -> `build_call_graph.py --callers=<fn> --max-depth <depth> --json`; outbound `callees` -> `analyze_detailed_xrefs.py --function <fn> --depth <depth> --json`)
+- `run_host_tool(tool_name: str, args: Mapping[str, Any], *, runtime_dir: Path, db_resolver=None, runner=None, workspace_root: Path | None = None)` -> dict
+
+### omp_claude_hooks_bridge & omp_grind_live_proof_pad
+Bridges `omp` extension lifecycle events (`omp/extensions/claude-hooks-bridge.ts`) to `hooks.json` (`sessionStart`, `stop`, `sessionEnd`).
+
+- `resolve_runtime_layout(start: Path)` -> RuntimeLayout -- resolves `workspace` and `agent_dir` via `<cur>/.omp/.deepextract_runtime.json` first, then `.claude/` or source-checkout layout.
+- `run_bridge_event(omp_event: str, *, workspace: Path, session_id: str, ...)` -> BridgeResult
+- `omp_grind_live_proof_pad.py` -- deterministic CLI helper creating/inspecting session scratchpads via `scratchpad_path(session_id, agent_dir=layout.agent_dir)`.

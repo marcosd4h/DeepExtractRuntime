@@ -33,6 +33,8 @@ from _common import (
     search_index,
 )
 from helpers.errors import ErrorCode, db_error_handler, emit_error, safe_parse_args
+from helpers.function_index.index import get_library_tag
+from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
 
 
@@ -82,8 +84,9 @@ def main() -> None:
                         "has_assembly": bool(entry.get("has_assembly", False)),
                         "has_decompiled": bool(entry.get("has_decompiled", False)),
                     }
-                    if entry.get("library") is not None:
-                        row["library"] = entry["library"]
+                    lib_tag = get_library_tag(entry)
+                    if lib_tag is not None:
+                        row["library"] = lib_tag
                     files = get_files(entry)
                     if files:
                         row["files"] = files
@@ -116,7 +119,7 @@ def main() -> None:
                             "function_id": func.function_id,
                             "function_name": func.function_name,
                             "has_assembly": bool(func.assembly_code),
-                            "has_decompiled": bool(func.decompiled_code),
+                            "has_decompiled": has_real_decompiled(func.decompiled_code),
                         })
                 if args.pattern and not rows:
                     emit_error(
@@ -181,7 +184,7 @@ def main() -> None:
                     for func in functions:
                         name = func.function_name or "(unnamed)"
                         has_asm = "asm" if func.assembly_code else "   "
-                        has_dec = "dec" if func.decompiled_code else "   "
+                        has_dec = "dec" if has_real_decompiled(func.decompiled_code) else "   "
                         print(f"{func.function_id:>6}  {name:<60}  [{has_asm}|{has_dec}]")
 
             shown = len(index_rows) if index_rows is not None else len(functions)
