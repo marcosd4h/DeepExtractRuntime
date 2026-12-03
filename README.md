@@ -453,7 +453,7 @@ See [hooks/README.md](hooks/README.md) for lifecycle details.
 
 ## Rules
 
-The runtime ships always-on rules under `rules/`. Each rule is a Markdown file with optional YAML frontmatter (`alwaysApply`, `description`, `globs`). For Cursor, rules are copied to `.cursor/rules/` with a `.mdc` extension during installation.
+The runtime ships global and path-scoped rules under `rules/*.md` (with `description`, `alwaysApply`, and YAML block-list `paths` + `globs` on scoped rules for Claude Code and `omp`) alongside synchronized Cursor twins under `.cursor/rules/*.mdc` (copied to `<extraction>/.cursor/rules/` during bootstrap).
 
 | Rule                          | Purpose                                                                     |
 | ----------------------------- | --------------------------------------------------------------------------- |

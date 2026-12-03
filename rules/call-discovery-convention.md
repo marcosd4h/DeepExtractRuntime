@@ -1,5 +1,13 @@
 ---
 description: Convention for discovering function calls in decompiled code
+alwaysApply: false
+paths:
+  - ".claude/skills/*/scripts/*.py"
+  - "skills/*/scripts/*.py"
+  - ".claude/agents/*/scripts/*.py"
+  - "agents/*/scripts/*.py"
+  - ".claude/helpers/**/*.py"
+  - "helpers/**/*.py"
 globs:
   - ".claude/skills/*/scripts/*.py"
   - "skills/*/scripts/*.py"
@@ -7,7 +15,6 @@ globs:
   - "agents/*/scripts/*.py"
   - ".claude/helpers/**/*.py"
   - "helpers/**/*.py"
-alwaysApply: true
 ---
 
 # Call Discovery Convention

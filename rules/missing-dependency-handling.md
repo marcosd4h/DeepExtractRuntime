@@ -1,12 +1,5 @@
 ---
 description: Handling missing databases, skills, or extraction data gracefully
-globs:
-  - ".claude/skills/*/scripts/*.py"
-  - "skills/*/scripts/*.py"
-  - ".claude/agents/*/scripts/*.py"
-  - "agents/*/scripts/*.py"
-  - ".claude/hooks/*.py"
-  - "hooks/*.py"
 alwaysApply: true
 ---
 

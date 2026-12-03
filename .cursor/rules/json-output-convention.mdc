@@ -1,14 +1,5 @@
 ---
 description: Conventions for JSON vs human-readable output in skill scripts
-globs:
-  - ".claude/skills/*/scripts/*.py"
-  - "skills/*/scripts/*.py"
-  - ".claude/agents/*/scripts/*.py"
-  - "agents/*/scripts/*.py"
-  - ".claude/commands/*.md"
-  - "commands/*.md"
-  - ".claude/helpers/**/*.py"
-  - "helpers/**/*.py"
 alwaysApply: true
 ---
 

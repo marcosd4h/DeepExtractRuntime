@@ -1,5 +1,15 @@
 ---
 description: Canonical patterns for invoking skill scripts -- DB path resolution, function lookup, and common pitfalls
+alwaysApply: false
+paths:
+  - ".claude/skills/*/scripts/*.py"
+  - "skills/*/scripts/*.py"
+  - ".claude/agents/*/scripts/*.py"
+  - "agents/*/scripts/*.py"
+  - ".claude/commands/*.md"
+  - "commands/*.md"
+  - ".claude/helpers/**/*.py"
+  - "helpers/**/*.py"
 globs:
   - ".claude/skills/*/scripts/*.py"
   - "skills/*/scripts/*.py"
@@ -9,7 +19,6 @@ globs:
   - "commands/*.md"
   - ".claude/helpers/**/*.py"
   - "helpers/**/*.py"
-alwaysApply: true
 ---
 
 # Script Invocation Guide

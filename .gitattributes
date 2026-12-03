@@ -1,9 +1,12 @@
-# Line-ending rules for cross-platform launchers and byte-identical bootstrap docs
+# Line-ending rules for cross-platform launchers, rules, and byte-identical bootstrap docs
+.gitattributes text eol=lf
 bin/deepextract-omp text eol=lf
 AGENTS.md text eol=lf
 CLAUDE.md text eol=lf
 bootstrap/AGENTS.md text eol=lf
 bootstrap/CLAUDE.md text eol=lf
+rules/*.md text eol=lf
+.cursor/rules/*.mdc text eol=lf
 *.cmd text eol=crlf
 
 # Exclude auto-generated C# RPC client stubs from language statistics

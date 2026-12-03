@@ -1,12 +1,5 @@
 ---
 description: Error handling conventions for skill and agent scripts
-globs:
-  - ".claude/skills/*/scripts/*.py"
-  - "skills/*/scripts/*.py"
-  - ".claude/agents/*/scripts/*.py"
-  - "agents/*/scripts/*.py"
-  - ".claude/helpers/**/*.py"
-  - "helpers/**/*.py"
 alwaysApply: true
 ---
 
