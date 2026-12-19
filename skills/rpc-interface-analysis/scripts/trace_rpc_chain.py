@@ -3,6 +3,8 @@
 
 Usage:
     python trace_rpc_chain.py <db_path> --function <func_name>
+    python trace_rpc_chain.py <db_path> <func_name>
+    python trace_rpc_chain.py <db_path> --id <function_id> --json
     python trace_rpc_chain.py <db_path> --function RAiLaunchAdminProcess --json
 """
 
@@ -17,40 +19,66 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
 from _common import (
+    ErrorCode,
     db_error_handler,
+    emit_error,
     emit_json,
     open_individual_analysis_db,
     parse_json_safe,
     require_rpc_index,
+    resolve_db_path,
 )
-from helpers.errors import safe_parse_args
+from helpers.errors import ScriptError, safe_parse_args
+from helpers.function_resolver import resolve_function
+from helpers.validation import validate_function_id
 from helpers.callgraph import CallGraph
 from helpers.api_taxonomy import classify_api_security, get_dangerous_api_set
 
 
-def trace_handler(db_path: str, function_name: str, max_depth: int = 8) -> dict[str, Any]:
+def trace_handler(
+    db_path: str,
+    function_name: str | None = None,
+    max_depth: int = 8,
+    *,
+    function_id: int | None = None,
+) -> dict[str, Any]:
     """Trace an RPC handler's call chain and dangerous sinks."""
     idx = require_rpc_index()
     result: dict[str, Any] = {
-        "function_name": function_name,
+        "function_name": function_name or "",
         "rpc_context": {},
         "call_chain": [],
         "dangerous_sinks": [],
         "depth_to_first_sink": None,
     }
 
-    with db_error_handler(db_path, f"tracing RPC chain for {function_name}"):
+    with db_error_handler(db_path, f"tracing RPC chain for {function_name or function_id}"):
         with open_individual_analysis_db(db_path) as db:
+            func_rec, err = resolve_function(
+                db,
+                name=function_name,
+                function_id=function_id,
+            )
+            if err or func_rec is None:
+                emit_error(
+                    err or f"Function not found: {function_name or function_id}",
+                    ErrorCode.NOT_FOUND,
+                )
+
+            resolved_name = func_rec.function_name or function_name or ""
+            result["function_name"] = resolved_name
+            result["function_id"] = func_rec.function_id
+
             fi = db.get_file_info()
             module_name = fi.file_name if fi else ""
 
             if module_name and idx.loaded:
-                iface = idx.get_interface_for_procedure(module_name, function_name)
+                iface = idx.get_interface_for_procedure(module_name, resolved_name)
                 if iface:
                     result["rpc_context"] = {
                         "interface_id": iface.interface_id,
                         "interface_version": iface.interface_version,
-                        "opnum": idx.procedure_to_opnum(module_name, function_name),
+                        "opnum": idx.procedure_to_opnum(module_name, resolved_name),
                         "protocols": sorted(iface.protocols),
                         "risk_tier": iface.risk_tier,
                         "service_name": iface.service_name,
@@ -59,7 +87,7 @@ def trace_handler(db_path: str, function_name: str, max_depth: int = 8) -> dict[
 
             all_funcs = db.get_all_functions()
             graph = CallGraph.from_functions(all_funcs)
-            reachable = graph.reachable_from(function_name, max_depth=max_depth)
+            reachable = graph.reachable_from(resolved_name, max_depth=max_depth)
 
             func_map = {f.function_name: f for f in all_funcs if f.function_name}
             dangerous_apis = get_dangerous_api_set()
@@ -111,12 +139,37 @@ def trace_handler(db_path: str, function_name: str, max_depth: int = 8) -> dict[
 def main() -> None:
     parser = argparse.ArgumentParser(description="Trace RPC handler call chain.")
     parser.add_argument("db_path", help="Path to module analysis DB")
-    parser.add_argument("--function", required=True, help="RPC handler function name")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--function", "--name", dest="function_name", metavar="NAME",
+                        help="RPC handler function name")
+    target.add_argument("--id", "--function-id", type=int, dest="function_id",
+                        help="RPC handler function ID")
+    parser.add_argument("function_name_pos", nargs="?", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="JSON output")
     parser.add_argument("--depth", type=int, default=8, help="Max trace depth")
     args = safe_parse_args(parser)
 
-    result = trace_handler(args.db_path, args.function, max_depth=args.depth)
+    if args.function_name_pos and not args.function_name:
+        if args.function_id is not None:
+            emit_error("Cannot specify both a positional function name and --id", ErrorCode.INVALID_ARGS)
+        args.function_name = args.function_name_pos
+
+    if args.function_id is not None:
+        try:
+            args.function_id = validate_function_id(args.function_id)
+        except ScriptError as exc:
+            emit_error(str(exc), exc.code)
+
+    if not args.function_name and args.function_id is None:
+        emit_error("Provide --function <name>, a positional function name, or --id <function_id>", ErrorCode.INVALID_ARGS)
+
+    db_path = resolve_db_path(args.db_path)
+    result = trace_handler(
+        db_path,
+        args.function_name,
+        max_depth=args.depth,
+        function_id=args.function_id,
+    )
 
     if args.json:
         emit_json(result)

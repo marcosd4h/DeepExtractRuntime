@@ -21,6 +21,10 @@ Usage:
 
 > **Tip:** All skill scripts support `--json` for machine-readable output. Use `--json` when parsing script output programmatically.
 
+## Workspace Protocol
+
+Create `.claude/workspace/<module_old>_vs_<module_new>_diff_<timestamp>/` and pass `--workspace-dir <run_dir>` and `--workspace-step <step_name>` to skill scripts so large function inventory, classification, and entrypoint payloads stay on disk rather than inlined in chat context.
+
 ## Steps
 
 ### Step 0: Preflight Validation

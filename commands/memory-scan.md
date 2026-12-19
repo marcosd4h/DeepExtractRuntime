@@ -340,7 +340,7 @@ invalidate the scan.
 
 After writing the markdown report, also write a structured `.findings.json`
 companion file alongside it. The companion path replaces `.md` with
-`.findings.json` (e.g. `ai_logic_scan_20260315_2345.findings.json`).
+`.findings.json` (e.g. `ai_memory_scan_20260315_2345.findings.json`).
 
 The companion JSON must contain the **same or more information** than the
 `.md` report. It is the authoritative structured record of the scan. Include:

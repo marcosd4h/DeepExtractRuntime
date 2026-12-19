@@ -66,6 +66,7 @@ from helpers.errors import ErrorCode, db_error_handler, emit_error, log_error, s
 from helpers.json_output import emit_json
 from helpers.progress import status_message
 from helpers.script_runner import get_workspace_args
+from helpers.workspace import read_results
 from merge_evidence import merge_evidence
 from validate_layout import parse_header, validate_layout
 
@@ -224,18 +225,44 @@ def generate_full_header(
 # Pipeline phases
 # ---------------------------------------------------------------------------
 
+def _unwrap_step_payload(
+    step_data: dict | list | None,
+    workspace_dir: str | None,
+    step_name: str,
+) -> dict | None:
+    """Resolve full JSON payload for a child skill step.
+
+    When ``workspace_dir`` is active, child scripts print a compact summary
+    envelope to stdout and persist the full output to
+    ``<workspace_dir>/<step_name>/results.json``.  Load and unwrap that file
+    so downstream merge/header phases receive real data instead of summary
+    metadata.
+    """
+    if step_data is None:
+        return None
+    if workspace_dir:
+        loaded = read_results(workspace_dir, step_name)
+        if isinstance(loaded, dict):
+            if loaded.get("output_type") == "json" and isinstance(loaded.get("stdout"), dict):
+                return loaded["stdout"]
+            if "output_type" not in loaded:
+                return loaded
+    return step_data if isinstance(step_data, dict) else None
+
+
 def _phase_1_discover(
     db_path: str,
     workspace_dir: str | None = None,
 ) -> dict | None:
     """Phase 1: Discover all C++ types in the module."""
     status_message("Phase 1: Discovering types...")
-    return run_skill_script(
+    raw = run_skill_script(
         "reconstruct-types", "list_types.py",
         [db_path, "--with-vtables"],
         workspace_dir=workspace_dir,
         workspace_step="discover_types",
     )
+    return _unwrap_step_payload(raw, workspace_dir, "discover_types")
 
 
 def _phase_2_hierarchy(
@@ -248,11 +275,12 @@ def _phase_2_hierarchy(
     args = [db_path]
     if class_filter:
         args.extend(["--class", class_filter])
-    return run_skill_script(
+    raw = run_skill_script(
         "reconstruct-types", "extract_class_hierarchy.py", args,
         workspace_dir=workspace_dir,
         workspace_step="extract_hierarchy",
     )
+    return _unwrap_step_payload(raw, workspace_dir, "extract_hierarchy")
 
 
 def _phase_3_scan(
@@ -266,12 +294,13 @@ def _phase_3_scan(
         args = [db_path, "--class", class_filter]
     else:
         args = [db_path, "--all-classes"]
-    return run_skill_script(
+    raw = run_skill_script(
         "reconstruct-types", "scan_struct_fields.py", args,
         timeout=600,  # can be slow for large modules
         workspace_dir=workspace_dir,
         workspace_step="scan_fields",
     )
+    return _unwrap_step_payload(raw, workspace_dir, "scan_fields")
 
 
 def _phase_4_merge(
@@ -289,12 +318,13 @@ def _phase_5_com(
 ) -> dict | None:
     """Phase 5 (optional): Scan for COM interfaces."""
     status_message("Phase 5: Scanning COM interfaces...")
-    return run_skill_script(
+    raw = run_skill_script(
         "com-interface-reconstruction", "scan_com_interfaces.py",
         [db_path],
         workspace_dir=workspace_dir,
         workspace_step="com_interfaces",
     )
+    return _unwrap_step_payload(raw, workspace_dir, "com_interfaces")
 
 
 def _phase_6_header(module_name: str, merged_types: dict) -> str:
@@ -332,6 +362,7 @@ def reconstruct_all(
     }
     if workspace_dir:
         results["workspace_run_dir"] = workspace_dir
+        results["workspace_manifest"] = str(Path(workspace_dir) / "manifest.json")
 
     # Phase 1: Discover types
     type_list = _phase_1_discover(db_path, workspace_dir=workspace_dir)
@@ -483,6 +514,8 @@ def main() -> None:
     args = safe_parse_args(parser)
 
     db_path = resolve_db_path(args.db_path)
+    if not Path(db_path).is_file():
+        emit_error(f"Database not found: {db_path}", ErrorCode.NOT_FOUND)
 
     # workspace_dir / workspace_step are set by the bootstrap interceptor
     ws_args = get_workspace_args(args)
@@ -500,21 +533,19 @@ def main() -> None:
             validate=args.validate,
         )
 
+    if result.get("error"):
+        emit_error(result["error"], ErrorCode.UNKNOWN)
+
     if force_json:
         emit_json(result, default=str)
     else:
-        # Print summary
-        print(f"\n{'=' * 60}", file=sys.stderr)
-        print(f"  Type Reconstruction Summary", file=sys.stderr)
-        print(f"{'=' * 60}", file=sys.stderr)
-        print(f"  Module:           {result.get('module', '?')}", file=sys.stderr)
+        # Print summary to stderr via status_message
+        status_message("Type Reconstruction Summary:")
+        status_message(f"  Module: {result.get('module', '?')}")
         for phase, data in result.get("phases", {}).items():
-            print(f"  {phase:<18} {data}", file=sys.stderr)
-        if result.get("error"):
-            print(f"  ERROR: {result['error']}", file=sys.stderr)
-        elif result.get("output_path"):
-            print(f"  Output:           {result['output_path']}", file=sys.stderr)
-        print(f"{'=' * 60}", file=sys.stderr)
+            status_message(f"  {phase:<18} {data}")
+        if result.get("output_path"):
+            status_message(f"  Output: {result['output_path']}")
 
 
 if __name__ == "__main__":

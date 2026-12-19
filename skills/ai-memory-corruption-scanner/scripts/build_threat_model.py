@@ -80,7 +80,21 @@ def _infer_attacker_model(service_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _discover_entry_points(db_path: str) -> list[dict]:
-    """Run discover_entrypoints.py and return the entry point list."""
+    """Run rank_entrypoints.py (falling back to discover_entrypoints.py) and return ranked entry points."""
+    ranked = run_skill_script(
+        "map-attack-surface",
+        "rank_entrypoints.py",
+        [db_path, "--json"],
+        timeout=120,
+        json_output=True,
+    )
+    if ranked.get("success"):
+        json_data = ranked.get("json_data", {})
+        if isinstance(json_data, dict):
+            entries = json_data.get("ranked", [])
+            if isinstance(entries, list) and entries:
+                return entries
+
     result = run_skill_script(
         "map-attack-surface",
         "discover_entrypoints.py",

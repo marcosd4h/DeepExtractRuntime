@@ -62,10 +62,11 @@ from _common import (
     topological_sort_functions,
 )
 from helpers import db_error_handler, emit_error, get_workspace_args, load_function_index_for_db, resolve_function, resolve_module_dir, validate_function_id
-from helpers.errors import ErrorCode, safe_parse_args
+from helpers.errors import ErrorCode, ScriptError, safe_parse_args
 from helpers.function_index.index import is_library_function
 from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
+from helpers.progress import status_message
 
 
 # ---------------------------------------------------------------------------
@@ -79,29 +80,44 @@ def collect_class_methods(db_path: str, class_name: str) -> dict:
         file_info = db.get_file_info()
         module_name = file_info.file_name if file_info else Path(db_path).stem
 
-        # Targeted queries: only load functions matching the class name
-        # instead of loading every function in the module.
+        # Targeted queries: load functions matching the class name in
+        # function_name or signature, and fall back to scanning mangled_name
+        # when a class name reported by --list-classes only appears in
+        # mangled names (e.g., template/namespace forms like ?$RtlArray).
         name_matches = db.search_functions(name_contains=class_name)
         sig_matches = db.search_functions_by_signature(f"%{class_name}%")
 
-    # Merge candidates, deduplicate by function_id
-    seen_ids: set[int] = set()
-    all_candidates = []
-    for func in name_matches + sig_matches:
-        if func.function_id not in seen_ids:
-            seen_ids.add(func.function_id)
-            all_candidates.append(func)
+        # Merge candidates, deduplicate by function_id
+        seen_ids: set[int] = set()
+        all_candidates = []
+        for func in name_matches + sig_matches:
+            if func.function_id not in seen_ids:
+                seen_ids.add(func.function_id)
+                all_candidates.append(func)
 
-    # Find methods by mangled name prefix
-    method_ids: set[int] = set()
-    methods = []
+        # Find methods by mangled name prefix
+        method_ids: set[int] = set()
+        methods = []
 
-    for func in all_candidates:
-        if func.mangled_name:
-            parsed = parse_class_from_mangled(func.mangled_name)
-            if parsed and parsed["class_name"] == class_name:
-                methods.append(func)
-                method_ids.add(func.function_id)
+        for func in all_candidates:
+            if func.mangled_name:
+                parsed = parse_class_from_mangled(func.mangled_name)
+                if parsed and parsed["class_name"] == class_name:
+                    methods.append(func)
+                    method_ids.add(func.function_id)
+
+        # Fallback: scan mangled names across the module if targeted queries
+        # missed mangled-only class names reported by --list-classes.
+        if not methods:
+            for func in db.iter_functions():
+                if func.function_id in method_ids or not func.mangled_name:
+                    continue
+                if class_name not in func.mangled_name:
+                    continue
+                parsed = parse_class_from_mangled(func.mangled_name)
+                if parsed and parsed["class_name"] == class_name:
+                    methods.append(func)
+                    method_ids.add(func.function_id)
 
     # Also include functions whose signatures reference the class type
     for func in all_candidates:
@@ -528,7 +544,10 @@ def main() -> None:
         elif args.func_names:
             result = collect_by_names(db_path, args.func_names)
         elif args.id_list:
-            ids = [validate_function_id(x.strip(), "--id-list") for x in args.id_list.split(",")]
+            try:
+                ids = [validate_function_id(x.strip(), "--id-list") for x in args.id_list.split(",")]
+            except ScriptError as exc:
+                emit_error(str(exc), exc.code)
             result = collect_by_ids(db_path, ids)
         else:
             emit_error("Specify --class, --functions, --id-list, or --list-classes", ErrorCode.INVALID_ARGS)
@@ -566,16 +585,43 @@ def main() -> None:
             struct_fields=init_fields,
         )
         state_path = save_state(class_name, state)
-        print(f"State initialized: {state_path}", file=sys.stderr)
+        status_message(f"State initialized: {state_path}")
 
-    # Output -- force JSON when workspace mode is active so bootstrap captures
-    # structured data; --summary still wins in non-workspace standalone usage.
+    # Output -- honor --json and workspace mode on every path including --summary
     ws_args = get_workspace_args(args)
-    force_json = (args.json or bool(ws_args["workspace_dir"])) and not args.summary
-    if force_json:
-        emit_json(result)
-    elif args.summary:
-        print_text_summary(result)
+    force_json = args.json or bool(ws_args["workspace_dir"])
+    if args.summary:
+        if force_json:
+            summary_payload = {
+                "mode": result["mode"],
+                "class_name": result.get("class_name"),
+                "module_name": result["module_name"],
+                "db_path": result["db_path"],
+                "function_count": result["function_count"],
+                "dependency_order": result["dependency_order"],
+                "summary": result["summary"],
+                "functions": [
+                    {
+                        "function_id": f["function_id"],
+                        "function_name": f.get("function_name", ""),
+                        "role": f.get("role"),
+                        "has_decompiled": f.get("has_decompiled", False),
+                        "has_assembly": f.get("has_assembly", False),
+                    }
+                    for f in result.get("functions", [])
+                ],
+                "shared_structs": {
+                    base: {
+                        "struct_name": sdata["struct_name"],
+                        "field_count": sdata["field_count"],
+                        "source_functions": sdata["source_functions"],
+                    }
+                    for base, sdata in result.get("shared_structs", {}).items()
+                },
+            }
+            emit_json(summary_payload)
+        else:
+            print_text_summary(result)
     else:
         emit_json(result)
 

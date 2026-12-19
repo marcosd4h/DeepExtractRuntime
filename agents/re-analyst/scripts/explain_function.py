@@ -61,7 +61,7 @@ from _common import (  # noqa: E402
     resolve_db_path as _resolve_db_path,
     resolve_function,
 )
-from helpers.errors import ErrorCode, db_error_handler, emit_error, log_warning, safe_parse_args  # noqa: E402
+from helpers.errors import ErrorCode, ScriptError, db_error_handler, emit_error, log_warning, safe_parse_args  # noqa: E402
 from helpers.function_index.index import get_library_tag, is_library_function  # noqa: E402
 from helpers.individual_analysis_db.records import (  # noqa: E402
     has_real_decompiled,
@@ -515,10 +515,20 @@ def explain_function(
     if output_file:
         out_path = Path(output_file)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+        payload = {"status": "ok", **data}
+        out_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
         callee_count = len(callee_details)
         max_level = max((c.get("depth", 1) for c in callee_details), default=0)
-        print(f"Wrote {callee_count} callees across {max_level} levels to {out_path}")
+        if as_json:
+            emit_json({
+                "output_file": str(out_path),
+                "function_id": func.function_id,
+                "function_name": func.function_name,
+                "callee_count": callee_count,
+                "max_depth_reached": max_level,
+            })
+        else:
+            print(f"Wrote {callee_count} callees across {max_level} levels to {out_path}")
         return
 
     if as_json:
@@ -758,10 +768,12 @@ def main() -> None:
     if not args.function_name and args.function_id is None:
         emit_error("Provide a function name or --id", ErrorCode.INVALID_ARGS)
 
-    if args.function_id is not None:
-        args.function_id = validate_function_id(args.function_id)
-
-    args.depth = validate_depth(args.depth, max_depth=5)
+    try:
+        if args.function_id is not None:
+            args.function_id = validate_function_id(args.function_id)
+        args.depth = validate_depth(args.depth, max_depth=5)
+    except ScriptError as exc:
+        emit_error(str(exc), exc.code)
 
     ws_args = get_workspace_args(args)
     force_json = args.json or bool(ws_args["workspace_dir"])

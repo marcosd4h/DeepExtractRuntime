@@ -178,12 +178,11 @@ The scanner:
 
 1. Finds ALL functions belonging to the class (via mangled names) plus functions whose signatures reference the class type
 2. Parses **assembly code** for `[reg+offset]` patterns (deterministic sizes and offsets)
-4. Detects prologue register saves (e.g., `mov r13, rcx`) to track struct pointers through callee-saved registers
-5. Maps base variables/registers to parameter types using function signatures and calling convention
-6. Cross-validates and merges fields from both sources -- assembly sizes are authoritative
-7. Fields confirmed by assembly are marked `asm_verified` in the output
+3. Detects prologue register saves (e.g., `mov r13, rcx`) to track struct pointers through callee-saved registers
+4. Maps base variables/registers to parameter types using function signatures and calling convention
+5. Merges fields across functions -- assembly operand sizes are authoritative and marked `asm_verified` in the output
 
-Use `--no-asm` to skip assembly scanning for faster (but less accurate) results.
+Use `--app-only` to skip library/boilerplate functions (WIL/STL/WRL/CRT/ETW) and `--no-cache` to bypass cached `--all-classes` results.
 
 **Step 5**: Merge and Analyze
 

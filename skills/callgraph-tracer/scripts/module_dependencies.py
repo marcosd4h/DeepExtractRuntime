@@ -31,9 +31,11 @@ Output:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Optional
 
@@ -44,7 +46,10 @@ from _common import (
     parse_json_safe,
     resolve_tracking_db,
 )
-from helpers.errors import ErrorCode, db_error_handler, safe_parse_args
+from helpers.cache import cache_result, get_cached
+from helpers.db_paths import workspace_root_from_tracking_db
+from helpers.errors import ErrorCode, db_error_handler, log_warning, safe_parse_args
+from helpers.module_discovery import dir_name_to_file_name, iter_module_dirs
 from helpers.progress import status_message
 from helpers.json_output import emit_json
 
@@ -52,8 +57,21 @@ from helpers.json_output import emit_json
 class ModuleDependencyMapper:
     """Build and query the cross-module dependency graph."""
 
-    def __init__(self, tracking_db: Optional[str] = None):
+    _CACHE_OP = "module_dependencies_full"
+    _CACHE_VER = 1
+
+    def __init__(
+        self,
+        tracking_db: Optional[str] = None,
+        *,
+        no_cache: bool = False,
+        max_modules: Optional[int] = None,
+    ):
         self._tracking_db = tracking_db or resolve_tracking_db()
+        self._no_cache = no_cache
+        self._max_modules = max_modules
+        self._resolved_tracking_db: Optional[str] = None
+        self._workspace_root: Optional[Path] = None
         # module_name (lowercase) -> (db_path, file_name)
         self._modules: dict[str, tuple[str, str]] = {}
         # module -> set of (target_module, function_name) -- imports consumed
@@ -65,9 +83,13 @@ class ModuleDependencyMapper:
         self._built = False
 
     def _load_modules(self):
+        if self._modules:
+            return
         with db_error_handler(self._tracking_db or "", "analyzing module dependencies"):
             with open_analyzed_files_db(self._tracking_db) as db:
                 tracking_dir = db.db_path.parent
+                self._resolved_tracking_db = str(db.db_path)
+                self._workspace_root = workspace_root_from_tracking_db(db.db_path)
                 records = db.get_complete()
             for r in records:
                 if r.file_name and r.analysis_db_path:
@@ -76,42 +98,73 @@ class ModuleDependencyMapper:
                     if abs_path.exists():
                         self._modules[key] = (str(abs_path), r.file_name)
 
-    def build(self, *, module_filter: set[str] | None = None):
-        """Build the dependency graph across modules.
+    def _build_file_info_map(self) -> dict[str, Path]:
+        result: dict[str, Path] = {}
+        if self._workspace_root is None:
+            return result
+        extracted_dir = self._workspace_root / "extracted_code"
+        try:
+            for mod in iter_module_dirs(extracted_dir, require_file_info=True):
+                fi = mod.path / "file_info.json"
+                result[dir_name_to_file_name(mod.name).lower()] = fi
+                result[mod.name.lower()] = fi
+        except OSError:
+            pass
+        return result
 
-        Parameters
-        ----------
-        module_filter:
-            If given (set of lowercase module keys), only scan these modules.
-            Recommended when the workspace has many modules.
-        """
-        if self._built:
-            return
-        self._load_modules()
+    @staticmethod
+    def _compute_fingerprint(
+        targets: dict[str, tuple[str, str]],
+        json_map: dict[str, Path],
+    ) -> str:
+        items = []
+        for mod_key in sorted(targets):
+            db_path, file_name = targets[mod_key]
+            try:
+                db_mtime = Path(db_path).stat().st_mtime_ns
+            except OSError:
+                db_mtime = None
+            jp = json_map.get(mod_key)
+            json_mtime = None
+            if jp is not None and jp.is_file():
+                try:
+                    json_mtime = jp.stat().st_mtime_ns
+                except OSError:
+                    json_mtime = None
+            items.append([file_name, db_path, db_mtime, json_mtime])
+        payload = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-        if module_filter is not None:
-            targets = {
-                k: v for k, v in self._modules.items() if k in module_filter
-            }
-        else:
-            from helpers.config import get_config_value
-            max_scan: int = get_config_value("scale.max_modules_cross_scan", 0)
-            targets = self._modules
-            if max_scan > 0 and len(targets) > max_scan:
-                print(
-                    f"  WARNING: {len(targets)} modules exceeds scan limit "
-                    f"({max_scan}). Scanning first {max_scan} only. "
-                    f"Use --modules to specify a subset.",
-                    file=sys.stderr,
-                )
-                targets = dict(list(targets.items())[:max_scan])
+    @staticmethod
+    def _scan_one_module(
+        mod_key: str,
+        db_path: str,
+        file_name: str,
+        analyzed_module_names: set[str],
+        json_path: Optional[Path],
+    ) -> tuple[str, int, set[str], set[tuple[str, str]]]:
+        exports_set: set[str] = set()
+        imports_set: set[tuple[str, str]] = set()
+        exports_loaded_from_json = False
 
-        analyzed_module_names = set(self._modules.keys())
+        if json_path is not None and json_path.is_file():
+            try:
+                with open(json_path, "r", encoding="utf-8") as fh:
+                    fi_data = json.load(fh)
+                raw_exports = fi_data.get("exports")
+                if isinstance(raw_exports, list):
+                    for exp in raw_exports:
+                        if isinstance(exp, dict):
+                            name = exp.get("function_name") or exp.get("name")
+                            if name:
+                                exports_set.add(name)
+                    exports_loaded_from_json = True
+            except (OSError, json.JSONDecodeError, TypeError):
+                pass
 
-        for mod_key, (db_path, file_name) in targets.items():
-            status_message(f"Scanning {file_name}...")
-            with db_error_handler(db_path, "analyzing module dependencies"):
-                with open_individual_analysis_db(db_path) as db:
+        with db_error_handler(db_path, "analyzing module dependencies"):
+            with open_individual_analysis_db(db_path) as db:
+                if not exports_loaded_from_json:
                     file_info = db.get_file_info()
                     if file_info and file_info.exports:
                         exports = parse_json_safe(file_info.exports)
@@ -120,10 +173,34 @@ class ModuleDependencyMapper:
                                 if isinstance(exp, dict):
                                     name = exp.get("function_name") or exp.get("name")
                                     if name:
-                                        self._exports[mod_key].add(name)
+                                        exports_set.add(name)
 
-                    self._func_counts[mod_key] = db.count_functions()
+                func_count = db.count_functions()
+                db._ensure_open()
+                conn = db._conn
+                assert conn is not None
+                has_fxrefs = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='function_xrefs'"
+                ).fetchone() is not None
 
+                if has_fxrefs:
+                    rows = conn.execute(
+                        "SELECT DISTINCT LOWER(target_module), target_name "
+                        "FROM function_xrefs "
+                        "WHERE target_id IS NULL "
+                        "  AND direction = 'outbound' "
+                        "  AND function_type NOT IN (4, 8) "
+                        "  AND target_module IS NOT NULL "
+                        "  AND target_module != ''"
+                    ).fetchall()
+                    for target_mod_l, callee in rows:
+                        if (
+                            target_mod_l
+                            and target_mod_l not in ("data", "vtable")
+                            and target_mod_l in analyzed_module_names
+                        ):
+                            imports_set.add((target_mod_l, callee or ""))
+                else:
                     xref_rows = db.get_outbound_xrefs_only()
                     for row in xref_rows:
                         outbound = parse_json_safe(row["simple_outbound_xrefs"])
@@ -132,13 +209,156 @@ class ModuleDependencyMapper:
                         for xref in outbound:
                             if not isinstance(xref, dict):
                                 continue
-                            callee_id = xref.get("function_id")
-                            if callee_id is not None:
+                            if xref.get("function_id") is not None:
+                                continue
+                            if xref.get("function_type", 0) in (4, 8):
                                 continue
                             callee = xref.get("function_name", "")
                             mod = xref.get("module_name", "")
-                            if mod and mod.lower() in analyzed_module_names:
-                                self._imports_from[mod_key].add((mod.lower(), callee))
+                            if (
+                                mod
+                                and mod.lower() not in ("data", "vtable")
+                                and mod.lower() in analyzed_module_names
+                            ):
+                                imports_set.add((mod.lower(), callee))
+
+        return mod_key, func_count, exports_set, imports_set
+
+    def build(
+        self,
+        *,
+        module_filter: set[str] | None = None,
+        priority_modules: set[str] | None = None,
+    ):
+        """Build the dependency graph across modules.
+
+        Parameters
+        ----------
+        module_filter:
+            If given (set of lowercase module keys), only scan these modules.
+        priority_modules:
+            If a cap is active, prioritize these module keys so target modules
+            are never silently dropped by alphabetical truncation.
+        """
+        if self._built:
+            return
+        self._load_modules()
+
+        from helpers.config import get_config_value
+
+        if module_filter is not None:
+            targets = {
+                k: v for k, v in self._modules.items() if k in module_filter
+            }
+            max_scan = 0
+        else:
+            if self._max_modules is not None:
+                max_scan = self._max_modules
+            else:
+                max_scan = get_config_value("scale.max_modules_module_deps", 0)
+            targets = self._modules
+            if max_scan > 0 and len(targets) > max_scan:
+                log_warning(
+                    f"{len(targets)} modules exceeds scan limit ({max_scan}). "
+                    f"Scanning first {max_scan} only. Use --module <name>, "
+                    f"--surface <name>, or --shared-functions <mod_a> <mod_b> "
+                    f"to focus on specific modules.",
+                    ErrorCode.NO_DATA,
+                )
+                prio = {m.lower() for m in (priority_modules or set())}
+                ordered_keys = sorted(targets.keys())
+                if prio:
+                    first = [k for k in ordered_keys if k in prio]
+                    rest = [k for k in ordered_keys if k not in prio]
+                    selected_keys = (first + rest)[:max_scan]
+                else:
+                    selected_keys = ordered_keys[:max_scan]
+                targets = {k: targets[k] for k in selected_keys}
+
+        analyzed_module_names = set(self._modules.keys())
+        json_map = self._build_file_info_map()
+        fingerprint = self._compute_fingerprint(targets, json_map)
+
+        cache_params: Optional[dict] = None
+        if module_filter is not None:
+            cache_params = {"filter": sorted(module_filter)}
+        elif max_scan > 0:
+            cache_params = {
+                "max_modules": max_scan,
+                "priority": sorted(priority_modules or ()),
+            }
+
+        if not self._no_cache and self._resolved_tracking_db:
+            cached = get_cached(
+                self._resolved_tracking_db, self._CACHE_OP, params=cache_params,
+            )
+            if (
+                isinstance(cached, dict)
+                and cached.get("version") == self._CACHE_VER
+                and cached.get("source_fingerprint") == fingerprint
+            ):
+                self._func_counts = {
+                    str(k): int(v) for k, v in cached.get("func_counts", {}).items()
+                }
+                for mod_k, exp_list in cached.get("exports", {}).items():
+                    self._exports[str(mod_k)] = set(exp_list)
+                for mod_k, imp_list in cached.get("imports_from", {}).items():
+                    self._imports_from[str(mod_k)] = {
+                        (str(pair[0]), str(pair[1]))
+                        for pair in imp_list
+                        if isinstance(pair, list) and len(pair) == 2
+                    }
+                self._built = True
+                return
+
+        status_message(f"Scanning {len(targets)} modules for cross-module dependencies...")
+        max_workers = max(8, int(get_config_value("triage.max_workers", 4)))
+        if len(targets) <= 1:
+            for mod_key, (db_path, file_name) in targets.items():
+                mk, fcnt, exps, imps = self._scan_one_module(
+                    mod_key, db_path, file_name, analyzed_module_names, json_map.get(mod_key),
+                )
+                self._func_counts[mk] = fcnt
+                self._exports[mk] = exps
+                self._imports_from[mk] = imps
+        else:
+            with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+                futures = {
+                    pool.submit(
+                        self._scan_one_module,
+                        mod_key,
+                        db_path,
+                        file_name,
+                        analyzed_module_names,
+                        json_map.get(mod_key),
+                    ): mod_key
+                    for mod_key, (db_path, file_name) in targets.items()
+                }
+                for fut in as_completed(futures):
+                    mk, fcnt, exps, imps = fut.result()
+                    self._func_counts[mk] = fcnt
+                    self._exports[mk] = exps
+                    self._imports_from[mk] = imps
+
+        if not self._no_cache and self._resolved_tracking_db:
+            try:
+                cache_result(
+                    self._resolved_tracking_db,
+                    self._CACHE_OP,
+                    {
+                        "version": self._CACHE_VER,
+                        "source_fingerprint": fingerprint,
+                        "func_counts": self._func_counts,
+                        "exports": {k: sorted(v) for k, v in self._exports.items()},
+                        "imports_from": {
+                            k: sorted([list(pair) for pair in v])
+                            for k, v in self._imports_from.items()
+                        },
+                    },
+                    params=cache_params,
+                )
+            except OSError:
+                pass
 
         self._built = True
 
@@ -189,7 +409,7 @@ class ModuleDependencyMapper:
 
     def print_module_deps(self, module_name: str):
         """Show detailed dependencies for a specific module."""
-        self.build()
+        self.build(priority_modules={module_name.lower()})
 
         key = module_name.lower()
         if key not in self._modules:
@@ -242,7 +462,7 @@ class ModuleDependencyMapper:
 
     def print_api_surface(self, module_name: str):
         """Show the API surface of a module: what it exports vs what it consumes."""
-        self.build()
+        self.build(priority_modules={module_name.lower()})
 
         key = module_name.lower()
         if key not in self._modules:
@@ -284,7 +504,7 @@ class ModuleDependencyMapper:
 
     def print_shared_functions(self, module_a: str, module_b: str):
         """Show functions shared/called between two modules."""
-        self.build()
+        self.build(priority_modules={module_a.lower(), module_b.lower()})
 
         key_a = module_a.lower()
         key_b = module_b.lower()
@@ -375,7 +595,7 @@ class ModuleDependencyMapper:
 
     def get_module_deps_data(self, module_name: str) -> dict:
         """Return module dependencies as structured data."""
-        self.build()
+        self.build(priority_modules={module_name.lower()})
         key = module_name.lower()
         if key not in self._modules:
             matches = [k for k in self._modules if module_name.lower() in k]
@@ -408,7 +628,7 @@ class ModuleDependencyMapper:
 
     def get_api_surface_data(self, module_name: str) -> dict:
         """Return API surface as structured data."""
-        self.build()
+        self.build(priority_modules={module_name.lower()})
         key = module_name.lower()
         if key not in self._modules:
             matches = [k for k in self._modules if module_name.lower() in k]
@@ -431,7 +651,7 @@ class ModuleDependencyMapper:
 
     def get_shared_functions_data(self, module_a: str, module_b: str) -> dict:
         """Return shared functions data as structured data."""
-        self.build()
+        self.build(priority_modules={module_a.lower(), module_b.lower()})
         key_a = module_a.lower()
         key_b = module_b.lower()
         for key, name in [(key_a, module_a), (key_b, module_b)]:
@@ -472,10 +692,11 @@ def main() -> None:
     group.add_argument("--shared-functions", nargs=2, metavar=("MOD_A", "MOD_B"),
                        help="Functions called between two modules")
     parser.add_argument("--tracking-db", help="Path to analyzed_files.db (auto-detected)")
+    parser.add_argument("--no-cache", action="store_true", help="Bypass cached cross-module dependency index")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
     args = safe_parse_args(parser)
 
-    mapper = ModuleDependencyMapper(tracking_db=args.tracking_db)
+    mapper = ModuleDependencyMapper(tracking_db=args.tracking_db, no_cache=args.no_cache)
 
     if args.json:
         if args.overview:

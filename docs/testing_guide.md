@@ -87,6 +87,8 @@ python .claude/helpers/qa_runner.py
 | `<db:srvsvc>` | `extracted_dbs/srvsvc_dll_7af81c0428.db` |
 | `<db:svchost>` | `extracted_dbs/svchost_exe_b1c5636ec0.db` |
 | `<db:clusapi>` | `extracted_dbs/clusapi_dll_11dbc777c0.db` |
+| `<mod:srvsvc>` | `srvsvc.dll` (resolved only when `srvsvc` DB is present; auto-skipped otherwise) |
+| `<mod:any>` | Any available extracted module filename in the workspace (used for module-agnostic pipeline tests) |
 | `<uuid>` | Substitute a real RPC interface UUID from `/rpc srvsvc.dll` output |
 | `<run_id>` | Substitute a real run ID from `/runs` output |
 | `<path>` | Substitute the actual filesystem path produced by a prior step |
@@ -2332,7 +2334,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: function-index/lookup_function.py
 - **Target-Module**: srvsvc.dll
 - **Target-Function**: N/A
-- **Command**: `python .claude/skills/function-index/scripts/index_functions.py srvsvc.dll --app-only --json`
+- **Command**: `python .claude/skills/function-index/scripts/index_functions.py <mod:srvsvc> --app-only --json`
 - **Expected**: Only application functions in srvsvc.dll (uses index_functions for listing)
 - **Validates**: Module function listing with --app-only filter
 - **Flags-Tested**: --module, --app-only, --json
@@ -2345,7 +2347,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: function-index/index_functions.py
 - **Target-Module**: srvsvc.dll
 - **Target-Function**: N/A
-- **Command**: `python .claude/skills/function-index/scripts/index_functions.py srvsvc.dll --stats --json`
+- **Command**: `python .claude/skills/function-index/scripts/index_functions.py <mod:srvsvc> --stats --json`
 - **Expected**: Function count statistics
 - **Validates**: --stats mode
 - **Flags-Tested**: --stats, --json
@@ -2371,7 +2373,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: function-index/index_functions.py
 - **Target-Module**: srvsvc.dll
 - **Target-Function**: N/A
-- **Command**: `python .claude/skills/function-index/scripts/index_functions.py srvsvc.dll --by-file --json`
+- **Command**: `python .claude/skills/function-index/scripts/index_functions.py <mod:srvsvc> --by-file --json`
 - **Expected**: Functions grouped by .cpp file
 - **Validates**: --by-file grouping
 - **Flags-Tested**: --by-file, --json
@@ -2644,7 +2646,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: callgraph-tracer/module_dependencies.py
 - **Target-Module**: srvsvc.dll
 - **Target-Function**: N/A
-- **Command**: `python .claude/skills/callgraph-tracer/scripts/module_dependencies.py --module srvsvc.dll --json`
+- **Command**: `python .claude/skills/callgraph-tracer/scripts/module_dependencies.py --module <mod:srvsvc> --json`
 - **Expected**: Dependencies for srvsvc.dll
 - **Validates**: --module mode
 - **Flags-Tested**: --module, --json
@@ -3930,7 +3932,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: pipeline_cli.py
 - **Target-Module**: N/A
 - **Target-Function**: N/A
-- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/security-sweep.yaml`
+- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/security-sweep.yaml --modules <mod:any>`
 - **Expected**: Validation passes
 - **Validates**: YAML schema validation
 - **Flags-Tested**: validate
@@ -3943,7 +3945,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: pipeline_cli.py
 - **Target-Module**: N/A
 - **Target-Function**: N/A
-- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/quick-triage.yaml`
+- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/quick-triage.yaml --modules <mod:any>`
 - **Expected**: Validation passes
 - **Validates**: Quick-triage YAML
 - **Flags-Tested**: validate
@@ -3956,7 +3958,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: pipeline_cli.py
 - **Target-Module**: N/A
 - **Target-Function**: N/A
-- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/full-analysis.yaml`
+- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/full-analysis.yaml --modules <mod:any>`
 - **Expected**: Validation passes
 - **Validates**: Full-analysis YAML
 - **Flags-Tested**: validate
@@ -3969,7 +3971,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: pipeline_cli.py
 - **Target-Module**: N/A
 - **Target-Function**: N/A
-- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/function-deep-dive.yaml`
+- **Command**: `python .claude/helpers/pipeline_cli.py validate .claude/config/pipelines/function-deep-dive.yaml --modules <mod:any>`
 - **Expected**: Validation passes
 - **Validates**: Function-deep-dive YAML
 - **Flags-Tested**: validate
@@ -3982,7 +3984,7 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Component-Name**: pipeline_cli.py
 - **Target-Module**: N/A
 - **Target-Function**: N/A
-- **Command**: `python .claude/helpers/pipeline_cli.py run .claude/config/pipelines/quick-triage.yaml --dry-run --json`
+- **Command**: `python .claude/helpers/pipeline_cli.py run .claude/config/pipelines/quick-triage.yaml --modules <mod:any> --dry-run --json`
 - **Expected**: Pipeline plan shown without execution
 - **Validates**: --dry-run mode
 - **Flags-Tested**: run, --dry-run, --json

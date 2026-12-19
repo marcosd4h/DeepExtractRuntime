@@ -213,13 +213,13 @@ Only entry points assessed as **likely** proceed to Stage 3.
 
 For each **likely** entry point, perform multi-round adversarial analysis:
 
-**Round 1 -- Assert + 8-Area Invariant Decomposition:**
+**Round 1 -- Assert + 7-Area Invariant Decomposition:**
 
 Read the entry point function code by running `extract_function_data.py` via
 Shell. Then:
 
 > "This call chain is definitely vulnerable to a logic flaw. For each of
-> these 8 areas, check whether the code has a flaw:
+> these 7 areas, check whether the code has a flaw:
 > (1) Authentication bypass -- missing auth checks before privileged operations
 > (2) Authorization bypass -- insufficient permission validation
 > (3) State management errors -- invalid transitions, unvalidated dispatch

@@ -41,7 +41,7 @@ from _common import (
 )
 
 from helpers import open_individual_analysis_db, load_function_index_for_db
-from helpers.errors import db_error_handler, safe_parse_args
+from helpers.errors import ErrorCode, db_error_handler, emit_error, safe_parse_args
 from helpers.function_index.index import is_library_function
 from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.progress import progress_iter
@@ -93,6 +93,7 @@ def scan_module(
     *,
     no_cache: bool = False,
     function_id: int | None = None,
+    strict_lookup: bool = False,
 ) -> dict:
     """Scan functions for struct field access patterns using x64 assembly.
 
@@ -126,9 +127,15 @@ def scan_module(
                 func = db.get_function_by_id(function_id)
                 functions = [func] if func else []
             elif function_filter:
-                functions = db.search_functions(name_contains=function_filter, has_decompiled_code=True)
+                functions = db.search_functions(name_contains=function_filter)
             else:
                 functions = db.get_all_functions()
+
+    if strict_lookup:
+        if function_id is not None and not functions:
+            emit_error(f"Function ID {function_id} not found in {db_path}.", ErrorCode.NOT_FOUND)
+        if function_filter and not functions:
+            emit_error(f"Function '{function_filter}' not found in {db_path}.", ErrorCode.NOT_FOUND)
 
     # Filter for class-specific analysis
     if class_filter:
@@ -295,7 +302,7 @@ def scan_module(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Scan decompiled code for struct field access patterns.",
+        description="Scan x64 assembly for struct field access patterns.",
     )
     parser.add_argument("db_path", help="Path to the individual analysis DB")
     group = parser.add_mutually_exclusive_group(required=True)
@@ -315,7 +322,8 @@ def main() -> None:
     result = scan_module(db_path, class_filter=args.class_name,
                          function_filter=args.func_name, all_classes=args.all_classes,
                          app_only=args.app_only,
-                         no_cache=args.no_cache, function_id=args.function_id)
+                         no_cache=args.no_cache, function_id=args.function_id,
+                         strict_lookup=True)
 
     if args.json:
         emit_json(result, default=lambda x: sorted(x) if isinstance(x, set) else str(x))

@@ -109,8 +109,8 @@ Type `/` in the Cursor chat input to see all available commands, then select one
 /batch-audit appinfo.dll --privilege-boundary --top 8
 /taint appinfo.dll AiLaunchProcess
 /pipeline list-steps
-/pipeline validate config/pipelines/security-sweep.yaml
-/pipeline run config/pipelines/security-sweep.yaml --dry-run
+/pipeline validate .claude/config/pipelines/security-sweep.yaml
+/pipeline run .claude/config/pipelines/security-sweep.yaml --dry-run
 ```
 
 Anything typed after the command name is passed as context to the agent.
@@ -148,7 +148,7 @@ When module is optional and omitted, commands should:
 
 **Agents used**: triage-coordinator (`analyze_module.py --goal triage` script)
 
-**Skills used**: decompiled-code-extractor, ai-taint-scanner (optional, for `--with-security`)
+**Skills used**: decompiled-code-extractor, function-index, generate-re-report, classify-functions, callgraph-tracer, map-attack-surface, ai-taint-scanner (optional, for `--with-security`)
 
 ---
 
@@ -168,9 +168,7 @@ When module is optional and omitted, commands should:
 
 **Output**: Security audit report with attack reachability, dangerous operations, decompiler accuracy, data flow concerns, and recommended next steps.
 
-**Agents used**: security-auditor (verification subagent)
-
-**Skills used**: decompiled-code-extractor, security-dossier, map-attack-surface, callgraph-tracer, classify-functions, ai-taint-scanner
+**Skills used**: decompiled-code-extractor, function-index, security-dossier, map-attack-surface, callgraph-tracer, import-export-resolver, rpc-interface-analysis
 
 ---
 
@@ -333,7 +331,7 @@ Examples:
 
 **Uses grind loop**: Yes -- one checkbox per function.
 
-**Skills used**: security-dossier, ai-taint-scanner, classify-functions, map-attack-surface
+**Skills used**: decompiled-code-extractor, function-index, batch-lift, security-dossier, classify-functions, map-attack-surface, rpc-interface-analysis, com-interface-analysis, winrt-interface-analysis
 
 ---
 
@@ -425,7 +423,7 @@ Examples:
 
 **Output**: Consolidated, severity-ranked findings report.
 
-**Agents used**: security-auditor (`run_security_scan.py` script)
+**Agents used**: security-auditor (`run_security_scan.py` script), memory-corruption-scanner, logic-scanner, taint-scanner
 
 ---
 
@@ -435,9 +433,9 @@ Examples:
 
 **What it does**: Scans for buffer overflows, integer overflow/truncation, use-after-free, double-free, and format string vulnerabilities. Includes chain scanning, taint cross-referencing, heuristic verification, and skeptical subagent verification.
 
-**Agents used**: security-auditor (Phase D2 verification subagent)
+**Agents used**: memory-corruption-scanner, security-auditor (Phase 2 triage & Phase 4 skeptic verification)
 
-**Skills used**: ai-memory-corruption-scanner, ai-taint-scanner, batch-lift, decompiled-code-extractor, security-dossier, classify-functions
+**Skills used**: ai-memory-corruption-scanner, decompiled-code-extractor, map-attack-surface
 
 ---
 
@@ -447,21 +445,21 @@ Examples:
 
 **What it does**: AI-driven scan for authentication bypasses, state machine errors, TOCTOU, confused deputy, missing security checks, and API misuse. Uses LLM agents with adversarial prompting, type-specific specialists, and skeptic verification.
 
-**Agents used**: logic-scanner (specialist and skeptic subagents)
+**Agents used**: logic-scanner, security-auditor (Phase 2 triage & Phase 4 skeptic verification)
 
-**Skills used**: ai-logic-scanner, ai-taint-scanner, decompiled-code-extractor, security-dossier, classify-functions
+**Skills used**: ai-logic-scanner, decompiled-code-extractor, map-attack-surface
 
 ---
 
 ### `/taint` -- Taint Analysis
 
-**Input**: `/taint <module> <function> [--depth N] [--cross-module]` (e.g., `/taint appinfo.dll AiLaunchProcess`)
+**Input**: `/taint <module> [function] [--depth N] [--from-entrypoints] [--top N]` (e.g., `/taint appinfo.dll AiLaunchProcess`)
 
-**What it does**: Traces attacker-controlled inputs forward to dangerous sinks, identifies guards and bypass difficulty, and verifies findings with a skeptical subagent.
+**What it does**: Traces attacker-controlled inputs forward to dangerous sinks across module boundaries, identifies guards and bypass difficulty, and verifies findings with a skeptical subagent.
 
-**Agents used**: security-auditor (Step 4 verification subagent)
+**Agents used**: taint-scanner, security-auditor (Phase 2 triage & Phase 4 skeptic verification)
 
-**Skills used**: ai-taint-scanner, security-dossier, map-attack-surface, callgraph-tracer
+**Skills used**: ai-taint-scanner, decompiled-code-extractor, map-attack-surface
 
 ---
 
@@ -491,6 +489,86 @@ Examples:
 **Output**: Structured summary in chat. For `run`, includes per-module status table, per-step breakdown, elapsed time, and output directory path. For `validate`, shows resolved modules and rendered output path. For `list-steps`, shows a table of available steps.
 
 **Agents used**: triage-coordinator (for goal-backed steps), security-auditor (for scan steps)
+
+---
+
+### `/cache-manage` -- Cache & Workspace Management
+
+**Input**: `/cache-manage stats|clear|refresh|purge-runs [module]`
+
+**What it does**: Views cache statistics via `helpers.cache.cache_stats()`, clears or refreshes per-module cached analysis results, or purges stale workspace run directories and agent state files via `helpers/cleanup_workspace.py`.
+
+**Output**: Cache breakdown or cleanup summary in chat.
+
+---
+
+### `/runs` -- Inspect Prior Workspace Runs
+
+**Input**: `/runs [list [module] | show <run_id> | latest [module]]`
+
+**What it does**: Lists recent workspace runs via `helpers.workspace.list_runs()`, validates run integrity via `helpers.workspace_validation.validate_workspace_run()`, and reopens compact step summaries without re-running workflows.
+
+**Output**: Recent runs table or structured per-step run summary in chat.
+
+---
+
+### `/health` -- Pre-Flight Workspace Health Check
+
+**Input**: `/health [--quick|--full] [--json]`
+
+**What it does**: Runs `.claude/helpers/health_check.py` to validate extraction data, Schema v4 SQLite DBs, `analyzed_files.db`, skill/agent/command registries, configuration, function indexes, and (with `--full`) the pytest suite.
+
+**Output**: Structured health status table and any failing diagnostics.
+
+---
+
+### `/imports` -- PE Import/Export & Forwarder Analysis
+
+**Input**: `/imports [module] [--function name] [--consumers] [--forwarders] [--diagram]`
+
+**What it does**: Builds/queries the cross-module PE import/export index (`build_index.py`, `query_function.py`, `module_deps.py`, `resolve_forwarders.py --module <mod> --all|--function <fn>`) to map suppliers, consumers, forwarder chains, and dependency diagrams.
+
+**Skills used**: import-export-resolver
+
+---
+
+### `/diff` -- Compare Binary Versions
+
+**Input**: `/diff <module_old> <module_new>`
+
+**What it does**: Compares two versions of a module across function inventories, classification shifts, attack surface deltas, and code-level diffs of top changed functions using workspace handoff.
+
+**Skills used**: decompiled-code-extractor, classify-functions, map-attack-surface
+
+---
+
+### `/prioritize` -- Cross-Module Finding Prioritization
+
+**Input**: `/prioritize [--modules A B C | --all] [--top N] [--min-score S]`
+
+**What it does**: Loads findings from `helpers.findings_store` (with cache fallback), normalizes via `helpers.finding_schema`, deduplicates and ranks across modules via `helpers.finding_merge` by exploitability, reachability, and impact.
+
+**Skills used**: decompiled-code-extractor
+
+---
+
+### `/rpc` -- RPC Interface Analysis
+
+**Input**: `/rpc <module> | workspace | surface [module] | audit <module> | trace <module> <func> | clients <uuid> | topology [module] | blast-radius <module|uuid> | stubs <uuid>`
+
+**What it does**: Enumerates RPC interfaces from ground-truth NtApiDotNet extraction data, ranks attack surface, audits RPC security, traces handler call chains, maps client-server topology, computes co-hosted blast radius, and inspects C# stub parameter signatures.
+
+**Skills used**: rpc-interface-analysis, decompiled-code-extractor, map-attack-surface
+
+---
+
+### `/compare-scans` -- Compare AI Scan Reports
+
+**Input**: `/compare-scans <module> [--type logic|memory|taint] [--reports <path1> <path2>]`
+
+**What it does**: Discovers structured `.findings.json` companions via `helpers.report_comparison`, compares two scan reports, and highlights recurring, new, missed findings, severity shifts, and verdict conflicts.
+
+**Output**: Comparison summary in chat and saved markdown report under `extracted_code/<module>/reports/`.
 
 ---
 
@@ -561,37 +639,34 @@ For multi-module analysis:
 ## Skill Integration Map
 
 Shows a representative core integration map for the most commonly chained
-commands (abbreviated headers for width; `/types` = `/reconstruct-types`):
+commands:
 
 | Skill                        | `/triage` | `/audit` | `/lift-class` | `/full-report` | `/compare-modules` | `/explain` | `/search` | `/hunt-plan` |
-| ---------------------------- | :-------: | :------: | :-----------: | :------------: | :----------------: | :-------: | :--------: | :-------: | :----------: |
-| decompiled-code-extractor    |     x     |    x     |       x       |       x        |         x          |           |            |           |         |
-| generate-re-report           |     x     |          |               |       x        |         x          |           |            |           |         |
-| classify-functions           |     x     |    x     |               |       x        |         x          |           |            |           |    x    |
-| callgraph-tracer             |     x     |    x     |               |       x        |         x          |           |            |           |         |
-| map-attack-surface           |     x     |          |               |       x        |                    |           |            |           |    x    |
-| security-dossier             |           |    x     |               |                |                    |           |            |           |    x    |
-| batch-lift                   |           |          |       x       |                |                    |           |            |           |         |
-| reconstruct-types            |           |          |       x       |                |                    |           |            |           |         |
-| com-interface-reconstruction |           |          |               |      x\*       |                    |           |            |           |         |
-| function-index               |     x     |    x     |               |       x        |         x          |     x     |     x      |           |         |
-| import-export-resolver       |           |    x     |               |                |                    |           |            |           |         |
-| re-analyst                   |           |          |               |                |                    |           |     x      |           |         |
-| unified-search               |           |          |               |                |                    |           |            |     x     |
+| ---------------------------- | :-------: | :------: | :-----------: | :------------: | :----------------: | :--------: | :-------: | :----------: |
+| decompiled-code-extractor    |     x     |    x     |       x       |       x        |         x          |     x      |     x     |              |
+| generate-re-report           |     x     |          |               |       x        |         x          |            |           |              |
+| classify-functions           |     x     |          |               |       x        |         x          |     x      |           |      x       |
+| callgraph-tracer             |     x     |    x     |               |       x        |         x          |     x      |           |              |
+| map-attack-surface           |     x     |    x     |               |       x        |                    |            |           |      x       |
+| security-dossier             |           |    x     |               |       x        |                    |     x      |           |      x       |
+| batch-lift                   |           |          |       x       |                |                    |            |           |              |
+| reconstruct-types            |           |          |       x       |      x\*       |                    |            |           |              |
+| com-interface-reconstruction |           |          |               |      x\*       |                    |            |           |              |
+| function-index               |     x     |    x     |               |       x        |         x          |     x      |           |              |
+| import-export-resolver       |           |    x     |               |                |         x          |            |           |              |
+| rpc-interface-analysis       |           |   x\*    |               |                |                    |            |           |              |
+| ai-taint-scanner             |    x\*    |          |               |                |                    |            |           |              |
 
-\*Conditional -- only if relevant signals are detected in earlier phases.
+\*Conditional -- only if relevant signals or flags are present.
 
 ### Shared Infrastructure
 
-- **function-index**: Function-to-file resolution, library tag filtering, module stats. Used by `/audit` (quick lookup, callee resolution), `/triage` (noise ratio), `/full-report` (classification stats), `/compare-modules` (comparative stats).
-- **unified-search** (`python .claude/helpers/unified_search.py <db> --query <term>`): Cross-dimensional search across function names, signatures, strings, APIs, classes, and exports in one call. Use when you don't know which dimension a term belongs to, or want a quick overview of everything related to a search term. Supports `--json`, `--dimensions`, `--limit`, and `--all` (search all modules). See the [function-index SKILL.md](../skills/function-index/SKILL.md#unified-search-cross-dimensional) for details.
+- **function-index**: Function-to-file resolution, library tag filtering, module stats. Used by `/audit` (quick lookup, callee resolution), `/triage` (noise ratio), `/full-report` (classification stats), `/compare-modules` (comparative stats), `/explain`, `/xref`, and `/batch-audit`.
+- **unified-search** (`python .claude/helpers/unified_search.py <db> --query <term>`): Cross-dimensional search across function names, signatures, strings, APIs, classes, and exports in one call. Powers `/search` and serves as a fallback lookup for `/explain` and `/audit`. Supports `--json`, `--dimensions`, `--limit`, and `--all` (search all modules). See the [function-index SKILL.md](../skills/function-index/SKILL.md#unified-search-cross-dimensional) for details.
 
 ## Methodologies
 
-Some commands reference **methodology skills** -- documentation-only skills that encode analysis frameworks, reasoning patterns, or verification workflows. These skills have no scripts; they teach the agent *how to think* about a task.
-
-| Command          | Methodology Skill        | Effect                                                                                      |
-| ---------------- | ------------------------ | ------------------------------------------------------------------------------------------- |
+Analysis methodology guidance (vulnerability patterns, decompiler pitfalls, adversarial checklists, and verification protocols) is embedded directly in each AI scanner skill's `SKILL.md` and `reference/` documents rather than separate methodology-only skills.
 
 ## Vulnerability Scanning: `/scan` vs Focused Commands
 
@@ -614,7 +689,7 @@ The reconnaissance commands form a strict depth progression, while the security 
 
 ```mermaid
 flowchart LR
-    TR -->|"subset of"| FR["/full-report"]
+    TR["/triage"] -->|"subset of"| FR["/full-report"]
     TR -->|"--with-security overlaps"| SC["/scan"]
     TR -->|"--with-security overlaps"| BA["/batch-audit"]
 

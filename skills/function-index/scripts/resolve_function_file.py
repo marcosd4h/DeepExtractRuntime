@@ -52,6 +52,7 @@ from _common import (
     resolve_module_dir,
 )
 from helpers.errors import ErrorCode, emit_error, safe_parse_args
+from helpers.progress import status_message
 from helpers.function_index.index import (
     get_address as _entry_address,
     get_asm_files as _entry_asm_files,
@@ -222,7 +223,8 @@ def main() -> None:
         emit_json_list("results", results)
     else:
         if not results:
-            emit_error("No matches found", ErrorCode.NOT_FOUND)
+            status_message("No matches found.")
+            return
         for r in results:
             lib = get_library_tag(r) or "app"
             file_display = r["file_path"] or r.get("asm_file_path") or "(no decompiled output)"

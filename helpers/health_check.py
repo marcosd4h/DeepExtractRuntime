@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -151,6 +152,40 @@ def check_extraction_data(workspace_root: Path) -> CheckResult:
     return result
 
 
+def _inspect_tracking_db_state(tracking_path: Path) -> tuple[set[str], list[str]]:
+    """Read-only inspection of analyzed_files.db for tracked DB names and FAILED rows.
+
+    Returns ``(tracked_db_names, failed_file_names)`` where *tracked_db_names*
+    contains lowercased basenames of ``analysis_db_path`` for rows with a DB path,
+    and *failed_file_names* lists ``file_name`` values whose ``status`` is ``FAILED``.
+    Never raises; returns ``(set(), [])`` if unreadable or schema differs.
+    """
+    tracked_dbs: set[str] = set()
+    failed_modules: list[str] = []
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        uri = f"file:{tracking_path.as_posix()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.execute("PRAGMA query_only = ON")
+        rows = conn.execute(
+            "SELECT file_name, analysis_db_path, status FROM analyzed_files"
+        ).fetchall()
+        for file_name, db_path_val, status in rows:
+            if db_path_val:
+                tracked_dbs.add(Path(str(db_path_val)).name.lower())
+            if isinstance(status, str) and status.upper() == "FAILED":
+                failed_modules.append(str(file_name or "(unknown)"))
+    except (sqlite3.Error, OSError):
+        return set(), []
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    return tracked_dbs, failed_modules
+
+
 def check_analysis_dbs(
     workspace_root: Path,
     *,
@@ -170,12 +205,22 @@ def check_analysis_dbs(
         return db_result, tracking_result
 
     # Tracking DB
+    tracked_dbs: set[str] = set()
     tracking_path = dbs_dir / "analyzed_files.db"
     if tracking_path.exists():
         vr = validate_tracking_db(str(tracking_path))
         if not vr.ok:
             tracking_result.ok = False
             tracking_result.errors.extend(vr.errors)
+        else:
+            tracked_dbs, failed_modules = _inspect_tracking_db_state(tracking_path)
+            if failed_modules:
+                sample = ", ".join(failed_modules[:5])
+                suffix = f" (+{len(failed_modules) - 5} more)" if len(failed_modules) > 5 else ""
+                tracking_result.warnings.append(
+                    f"{len(failed_modules)} module(s) recorded as FAILED in analyzed_files.db "
+                    f"({sample}{suffix}); inspect logs/ for extraction errors"
+                )
         tracking_result.warnings.extend(vr.warnings)
         tracking_result.detail = "analyzed_files.db found"
     else:
@@ -208,6 +253,11 @@ def check_analysis_dbs(
             db_result.errors.extend(
                 [f"{db_path.name}: {e}" for e in vr.errors]
             )
+            if tracked_dbs and db_path.name.lower() not in tracked_dbs:
+                db_result.warnings.append(
+                    f"{db_path.name}: not referenced in analyzed_files.db "
+                    "(orphaned/untracked extraction artifact; inspect or remove if superseded)"
+                )
         db_result.warnings.extend(
             [f"{db_path.name}: {w}" for w in vr.warnings]
         )
@@ -261,10 +311,19 @@ def check_skills(agent_dir: Path) -> CheckResult:
         if not scripts_dir.is_dir():
             missing.append(f"{name}/scripts/ (directory missing)")
             continue
+        entry_scripts = meta.get("entry_scripts", [])
+        is_non_python_skill = (
+            bool(entry_scripts)
+            and all(
+                not entry.get("script", "").lower().endswith(".py")
+                for entry in entry_scripts
+            )
+            and not any(scripts_dir.glob("*.py"))
+        )
         common_py = scripts_dir / "_common.py"
-        if not common_py.exists():
+        if not is_non_python_skill and not common_py.exists():
             missing.append(f"{name}/scripts/_common.py")
-        for entry in meta.get("entry_scripts", []):
+        for entry in entry_scripts:
             script_name = entry.get("script", "")
             if script_name and not (scripts_dir / script_name).exists():
                 missing.append(f"{name}/scripts/{script_name}")

@@ -424,16 +424,41 @@ class TestValidateCommandArgs:
         assert called is True
 
     @pytest.mark.parametrize("command_name, mode", [
+        ("rpc", "workspace"),
         ("rpc", "surface"),
         ("rpc", "clients"),
+        ("rpc", "topology"),
+        ("rpc", "stubs"),
+        ("rpc", "blast-radius"),
+        ("winrt", "workspace"),
         ("winrt", "privesc"),
         ("winrt", "surface"),
+        ("com", "workspace"),
         ("com", "surface"),
         ("com", "privesc"),
     ])
     def test_moduleless_modes_are_allowed(self, command_name, mode):
         r = validate_command_args(command_name, {"mode": mode})
         assert r.ok is True
+
+    def test_xref_allows_optional_module(self, monkeypatch):
+        called = False
+
+        def _validate_module(module_name, workspace_root=None):
+            nonlocal called
+            called = True
+            return CommandValidationResult()
+
+        monkeypatch.setattr("helpers.command_validation.validate_module", _validate_module)
+
+        r = validate_command_args("xref", {"function": "DllMain"})
+        assert r.ok is True
+        assert called is False
+
+    def test_deleted_strings_command_warns_as_unknown(self):
+        r = validate_command_args("strings", {})
+        assert r.ok is True
+        assert any("unknown" in w.lower() for w in r.warnings)
 
     @pytest.mark.parametrize("command_name, mode", [
         ("rpc", "audit"),

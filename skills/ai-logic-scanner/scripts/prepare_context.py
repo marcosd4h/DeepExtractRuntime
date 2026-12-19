@@ -49,7 +49,9 @@ from _common import (
     status_message,
 )
 from helpers.batch_operations import batch_extract_function_data
+from helpers.callgraph import CallGraph
 from helpers.function_index.index import is_library_function
+from helpers.function_resolver import resolve_function
 from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.script_runner import run_skill_script
 
@@ -88,7 +90,21 @@ _THUNK_PATTERNS = re.compile(
 # ---------------------------------------------------------------------------
 
 def _discover_entry_points(db_path: str) -> list[dict]:
-    """Run discover_entrypoints.py and return the entry point list."""
+    """Run rank_entrypoints.py (falling back to discover_entrypoints.py) and return ranked entry points."""
+    ranked = run_skill_script(
+        "map-attack-surface",
+        "rank_entrypoints.py",
+        [db_path, "--json"],
+        timeout=120,
+        json_output=True,
+    )
+    if ranked.get("success"):
+        json_data = ranked.get("json_data", {})
+        if isinstance(json_data, dict):
+            entries = json_data.get("ranked", [])
+            if isinstance(entries, list) and entries:
+                return entries
+
     result = run_skill_script(
         "map-attack-surface",
         "discover_entrypoints.py",
@@ -188,64 +204,96 @@ def _compute_traversal_plan(
 # Callgraph building (NO IPC edge injection)
 # ---------------------------------------------------------------------------
 
+def _open_cross_module_graph(
+    db_path: str,
+    root_module: str,
+    imported_modules: set[str] | None = None,
+) -> tuple[CrossModuleGraph, dict]:
+    """Open a scoped CrossModuleGraph once for *root_module* and its imports."""
+    tracking_db = resolve_tracking_db()
+    scoped = {root_module}
+    if imported_modules:
+        scoped.update(m for m in imported_modules if m)
+
+    if tracking_db is None:
+        status_message("No tracking DB found; building single-module callgraph")
+        graph = CrossModuleGraph()
+    else:
+        graph = CrossModuleGraph.from_tracking_db(
+            tracking_db=tracking_db,
+            modules=sorted(scoped),
+        )
+
+    if graph.get_module_graph(root_module) is None:
+        graph._graphs[root_module.lower()] = CallGraph.from_db(db_path)
+        graph._build_module_deps()
+
+    adjacency = graph.build_unified_adjacency()
+    return graph, adjacency
+
+
 def _build_callgraph(
     db_path: str,
     root_function: str,
     root_module: str,
     max_depth: int,
     function_index: dict | None,
+    *,
+    graph: CrossModuleGraph | None = None,
+    adjacency: dict | None = None,
 ) -> dict[str, Any]:
     """Build a cross-module callgraph rooted at the given function.
 
     IPC edges are NOT injected.  The BFS follows only internal call edges
     and external import edges -- the actual forward call tree.
     """
-    tracking_db = resolve_tracking_db()
-    if tracking_db is None:
-        status_message("No tracking DB found; building single-module callgraph")
-
     status_message(f"Building cross-module callgraph from {root_function} (depth {max_depth})...")
 
-    graph = CrossModuleGraph.from_tracking_db(tracking_db=tracking_db)
+    owns_graph = graph is None
+    if owns_graph:
+        graph, adjacency = _open_cross_module_graph(db_path, root_module)
+    elif adjacency is None:
+        adjacency = graph.build_unified_adjacency()
 
-    reachable = graph.reachable_from(root_module, root_function, max_depth=max_depth)
-    adjacency = graph.build_unified_adjacency()
+    try:
+        reachable = graph.reachable_from(root_module, root_function, max_depth=max_depth)
 
-    nodes: dict[str, dict[str, Any]] = {}
-    edges: list[dict[str, str]] = []
+        nodes: dict[str, dict[str, Any]] = {}
+        edges: list[dict[str, str]] = []
 
-    lib_funcs: set[str] = set()
-    if function_index:
-        for fname, entry in function_index.items():
-            if is_library_function(entry):
-                lib_funcs.add(fname)
+        lib_funcs: set[str] = set()
+        if function_index:
+            for fname, entry in function_index.items():
+                if is_library_function(entry):
+                    lib_funcs.add(fname)
 
-    for mod_name, func_depths in reachable.items():
-        for func_name, depth in func_depths.items():
-            node_key = f"{mod_name}::{func_name}"
-            is_lib = func_name in lib_funcs
-            nodes[node_key] = {
-                "module": mod_name,
-                "function": func_name,
-                "depth": depth,
-                "is_library": is_lib,
-            }
+        for mod_name, func_depths in reachable.items():
+            for func_name, depth in func_depths.items():
+                node_key = f"{mod_name}::{func_name}"
+                is_lib = func_name in lib_funcs
+                nodes[node_key] = {
+                    "module": mod_name,
+                    "function": func_name,
+                    "depth": depth,
+                    "is_library": is_lib,
+                }
 
-    for (src_mod, src_func), targets in adjacency.items():
-        src_key = f"{src_mod}::{src_func}"
-        if src_key not in nodes:
-            continue
-        for tgt_mod, tgt_func in targets:
-            tgt_key = f"{tgt_mod}::{tgt_func}"
-            if tgt_key not in nodes:
+        for (src_mod, src_func), targets in adjacency.items():
+            src_key = f"{src_mod}::{src_func}"
+            if src_key not in nodes:
                 continue
-            edges.append({
-                "from": src_key,
-                "to": tgt_key,
-                "edge_type": "call",
-            })
-
-    graph.close()
+            for tgt_mod, tgt_func in targets:
+                tgt_key = f"{tgt_mod}::{tgt_func}"
+                if tgt_key not in nodes:
+                    continue
+                edges.append({
+                    "from": src_key,
+                    "to": tgt_key,
+                    "edge_type": "call",
+                })
+    finally:
+        if owns_graph:
+            graph.close()
 
     return {"nodes": nodes, "edges": edges, "lib_funcs": lib_funcs}
 
@@ -353,34 +401,84 @@ def _annotate_ipc_reachability(
 # ---------------------------------------------------------------------------
 
 def _load_shared_globals_by_function(db_path: str) -> dict[str, list[str]]:
-    """Build function -> [global_name, ...] mapping from shared globals."""
-    result = run_skill_script(
-        "data-flow-tracer",
-        "global_state_map.py",
-        [db_path, "--shared-only", "--json"],
-        timeout=60,
-        json_output=True,
-    )
-    if not result.get("success"):
-        status_message("data-flow-tracer unavailable: shared globals annotations skipped")
-        return {}
-    json_data = result.get("json_data", {})
-    if not isinstance(json_data, dict):
+    """Build function -> [shared_global_name, ...] mapping directly from the DB."""
+    global_accessors: dict[str, set[str]] = {}
+    try:
+        with open_individual_analysis_db(db_path) as db:
+            for func in db.get_all_functions():
+                fname = func.function_name
+                if not fname:
+                    continue
+                accesses = parse_json_safe(func.global_var_accesses)
+                if not isinstance(accesses, list):
+                    continue
+                for acc in accesses:
+                    if not isinstance(acc, dict):
+                        continue
+                    g_name = acc.get("name") or acc.get("address") or ""
+                    if g_name:
+                        global_accessors.setdefault(g_name, set()).add(fname)
+    except Exception:
         return {}
 
     func_to_globals: dict[str, list[str]] = {}
-    for g in json_data.get("globals", []):
-        g_name = g.get("name", g.get("address", "unknown"))
-        for accessor in g.get("readers", []) + g.get("writers", []):
-            fname = (
-                accessor if isinstance(accessor, str)
-                else accessor.get("function", accessor.get("function_name", ""))
-            )
-            if fname:
-                func_to_globals.setdefault(fname, [])
-                if g_name not in func_to_globals[fname]:
-                    func_to_globals[fname].append(g_name)
+    for g_name, funcs in global_accessors.items():
+        if len(funcs) < 2:
+            continue
+        for fname in funcs:
+            func_to_globals.setdefault(fname, []).append(g_name)
+    for fname in func_to_globals:
+        func_to_globals[fname].sort()
     return func_to_globals
+
+
+def _load_threat_model_file(path: str) -> dict[str, Any]:
+    """Load a pre-computed threat model JSON (direct or workspace results.json)."""
+    tm_path = Path(path)
+    if not tm_path.is_file():
+        emit_error(f"Threat model file not found: {path}", ErrorCode.NOT_FOUND)
+    try:
+        raw = json.loads(tm_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        emit_error(f"Failed to parse threat model JSON '{path}': {exc}", ErrorCode.PARSE_ERROR)
+    if isinstance(raw, dict) and raw.get("output_type") == "json" and isinstance(raw.get("stdout"), dict):
+        return raw["stdout"]
+    if not isinstance(raw, dict):
+        emit_error(f"Invalid threat model JSON structure in '{path}': expected object", ErrorCode.PARSE_ERROR)
+    return raw
+
+
+def _entry_points_from_threat_model(tm: dict[str, Any]) -> list[dict[str, Any]]:
+    """Convert threat model top_entry_points into entry-point records."""
+    entries: list[dict[str, Any]] = []
+    rpc_by_fn = {
+        r.get("function"): r
+        for r in (tm.get("rpc_context") or [])
+        if isinstance(r, dict) and r.get("function")
+    }
+    com_by_fn = {
+        c.get("function"): c
+        for c in (tm.get("com_context") or [])
+        if isinstance(c, dict) and c.get("function")
+    }
+    for ep in tm.get("top_entry_points") or []:
+        if not isinstance(ep, dict):
+            continue
+        fname = ep.get("function") or ep.get("function_name") or ""
+        if not fname:
+            continue
+        rpc = rpc_by_fn.get(fname, {})
+        com = com_by_fn.get(fname, {})
+        entries.append({
+            "function_name": fname,
+            "entry_type": ep.get("type") or ep.get("entry_type") or "",
+            "attack_score": ep.get("attack_score", 0),
+            "rpc_opnum": ep.get("rpc_opnum", rpc.get("opnum")),
+            "rpc_interface_id": ep.get("rpc_interface_id", rpc.get("interface", "")),
+            "com_clsid": ep.get("com_clsid", com.get("clsid", "")),
+            "dangerous_ops_reachable": ep.get("dangerous_ops_reachable", 0),
+        })
+    return entries
 
 
 def _load_classifications(db_path: str) -> dict[str, str]:
@@ -456,17 +554,40 @@ def prepare_context(
     threat_model_path: str | None = None,
 ) -> dict[str, Any]:
     """Prepare the full callgraph context for AI scanning."""
+    threat_model_data: dict[str, Any] | None = None
+    if threat_model_path:
+        threat_model_data = _load_threat_model_file(threat_model_path)
+
+    function_index = load_function_index_for_db(db_path)
+
+    imported_modules: set[str] = set()
     with db_error_handler(db_path, "loading module info"):
         with open_individual_analysis_db(db_path) as db:
             fi = db.get_file_info()
             module_name = fi.file_name if fi else "unknown"
+            for imp in (db.get_imports() if hasattr(db, "get_imports") else []):
+                imp_mod = imp.get("module_name") if isinstance(imp, dict) else getattr(imp, "module_name", None)
+                if imp_mod:
+                    imported_modules.add(imp_mod)
+            if function_name:
+                func_rec, err = resolve_function(
+                    db,
+                    name=function_name,
+                    function_index=function_index,
+                )
+                if err or func_rec is None:
+                    emit_error(
+                        err or f"Function '{function_name}' not found in {module_name}",
+                        ErrorCode.NOT_FOUND,
+                    )
+                function_name = func_rec.function_name or function_name
 
-    function_index = load_function_index_for_db(db_path)
+    tm_eps = _entry_points_from_threat_model(threat_model_data) if threat_model_data else []
 
     entry_point_metadata: list[dict] = []
     if function_name:
         root_functions = [function_name]
-        eps = _discover_entry_points(db_path)
+        eps = tm_eps if any(ep.get("function_name") == function_name for ep in tm_eps) else _discover_entry_points(db_path)
         for ep in eps:
             if ep.get("function_name") == function_name:
                 entry_point_metadata = [{
@@ -480,8 +601,12 @@ def prepare_context(
                 }]
                 break
     elif entry_points_mode:
-        status_message("Auto-discovering entry points...")
-        eps = _discover_entry_points(db_path)
+        if tm_eps:
+            status_message("Reusing pre-computed entry points from threat model...")
+            eps = tm_eps
+        else:
+            status_message("Auto-discovering entry points...")
+            eps = _discover_entry_points(db_path)
         eps_sorted = sorted(eps, key=lambda e: e.get("attack_score", 0), reverse=True)
         root_functions = [ep["function_name"] for ep in eps_sorted[:10] if ep.get("function_name")]
         entry_point_metadata = [
@@ -503,17 +628,30 @@ def prepare_context(
     all_nodes: dict[str, dict] = {}
     all_edges: list[dict] = []
 
-    for root_func in root_functions:
-        status_message(f"Building callgraph for {root_func}...")
-        cg = _build_callgraph(db_path, root_func, module_name, max_depth, function_index)
+    if root_functions:
+        graph, adjacency = _open_cross_module_graph(db_path, module_name, imported_modules)
+        try:
+            for root_func in root_functions:
+                status_message(f"Building callgraph for {root_func}...")
+                cg = _build_callgraph(
+                    db_path,
+                    root_func,
+                    module_name,
+                    max_depth,
+                    function_index,
+                    graph=graph,
+                    adjacency=adjacency,
+                )
 
-        for node_key, node_data in cg["nodes"].items():
-            if node_key not in all_nodes:
-                all_nodes[node_key] = node_data
-                if node_data.get("is_entry_point") is None:
-                    node_data["is_entry_point"] = (node_data["function"] == root_func)
+                for node_key, node_data in cg["nodes"].items():
+                    if node_key not in all_nodes:
+                        all_nodes[node_key] = node_data
+                        if node_data.get("is_entry_point") is None:
+                            node_data["is_entry_point"] = (node_data["function"] == root_func)
 
-        all_edges.extend(cg["edges"])
+                all_edges.extend(cg["edges"])
+        finally:
+            graph.close()
 
     for node_key, node_data in all_nodes.items():
         if node_data.get("function") in root_functions:
@@ -593,6 +731,15 @@ def prepare_context(
 
     if preloaded_code is not None:
         result["preloaded_code"] = preloaded_code
+
+    if threat_model_data is not None:
+        result["threat_model"] = {
+            "module": threat_model_data.get("module", module_name),
+            "service_type": threat_model_data.get("service_type", "unknown"),
+            "attacker_model": threat_model_data.get("attacker_model", "unknown"),
+            "entry_point_count": threat_model_data.get("entry_point_count", len(tm_eps)),
+            "shared_globals_count": (threat_model_data.get("shared_state_profile") or {}).get("shared_globals_count", 0),
+        }
 
     return result
 

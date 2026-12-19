@@ -225,24 +225,14 @@ def parse_qa_plan(plan_path: Path) -> list[TestCase]:
 # ---------------------------------------------------------------------------
 
 
-def resolve_db_paths(workspace: Path) -> dict[str, str]:
-    """Discover DB path aliases by running find_module_db.py.
-
-    Builds two tiers of aliases per module so that exact matches always win
-    over substring fallback.  For a module named ``srvsvc.dll`` whose DB
-    is ``srvsvc_dll_7af81c0428.db`` we register:
-
-    * ``srvsvc_dll`` -> exact key (derived from ``file_name`` with dots/dashes
-      replaced by underscores)
-    * ``srvsvc``     -> short key (the stem before the first dot in
-      ``file_name``).  Only registered when there is no collision with
-      another module's short key.
-    """
+def _resolve_db_and_module_aliases(workspace: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Discover DB path aliases and exact module filenames via find_module_db.py."""
     aliases: dict[str, str] = {}
-    short_keys: dict[str, list[str]] = {}
+    mod_aliases: dict[str, str] = {}
+    short_keys: dict[str, list[tuple[str, str]]] = {}
     script = workspace / ".claude/skills/decompiled-code-extractor/scripts/find_module_db.py"
     if not script.exists():
-        return aliases
+        return aliases, mod_aliases
 
     try:
         r = subprocess.run(
@@ -258,26 +248,47 @@ def resolve_db_paths(workspace: Path) -> dict[str, str]:
                     db_path = f"extracted_dbs/{db}" if not db.startswith("extracted_dbs") else db
                     full_key = name.lower().replace(".", "_").replace("-", "_")
                     aliases[full_key] = db_path
+                    mod_aliases[full_key] = name
 
                     short = name.split(".")[0].lower().replace("-", "_")
-                    short_keys.setdefault(short, []).append(db_path)
+                    short_keys.setdefault(short, []).append((db_path, name))
 
-            for short, paths in short_keys.items():
-                if short not in aliases and len(paths) == 1:
-                    aliases[short] = paths[0]
+            for short, entries in short_keys.items():
+                if short not in aliases and len(entries) == 1:
+                    aliases[short] = entries[0][0]
+                    mod_aliases[short] = entries[0][1]
     except Exception:
         pass
 
+    return aliases, mod_aliases
+
+
+def resolve_db_paths(workspace: Path) -> dict[str, str]:
+    """Discover DB path aliases by running find_module_db.py.
+
+    Builds two tiers of aliases per module so that exact matches always win
+    over substring fallback.  For a module named ``srvsvc.dll`` whose DB
+    is ``srvsvc_dll_7af81c0428.db`` we register:
+
+    * ``srvsvc_dll`` -> exact key (derived from ``file_name`` with dots/dashes
+      replaced by underscores)
+    * ``srvsvc``     -> short key (the stem before the first dot in
+      ``file_name``).  Only registered when there is no collision with
+      another module's short key.
+    """
+    aliases, _ = _resolve_db_and_module_aliases(workspace)
     return aliases
 
 
 _VAR_RE = re.compile(r"<db:(\w+)>")
+_MOD_VAR_RE = re.compile(r"<mod:(\w+)>")
 
 
 def resolve_command(
     command: str,
     db_aliases: dict[str, str],
     workspace: Path,
+    module_aliases: Optional[dict[str, str]] = None,
 ) -> Optional[list[str]]:
     """Resolve a command string into an argument list ready for subprocess.
 
@@ -289,18 +300,33 @@ def resolve_command(
     if not cmd.startswith("python "):
         return None
 
-    def _replace_db(m: re.Match) -> str:
-        alias = m.group(1).lower()
-        if alias in db_aliases:
-            return db_aliases[alias]
-        # Fallback: try alias + "_dll", alias + "_exe" etc.
+    def _lookup_key(alias: str) -> Optional[str]:
+        alias_l = alias.lower()
+        if alias_l == "any":
+            return next(iter(sorted(db_aliases)), None)
+        if alias_l in db_aliases:
+            return alias_l
         for suffix in ("_dll", "_exe", "_sys", "_drv"):
-            candidate = alias + suffix
+            candidate = alias_l + suffix
             if candidate in db_aliases:
-                return db_aliases[candidate]
-        return m.group(0)
+                return candidate
+        return None
+
+    def _replace_db(m: re.Match) -> str:
+        key = _lookup_key(m.group(1))
+        return db_aliases[key] if key is not None else m.group(0)
+
+    def _replace_mod(m: re.Match) -> str:
+        key = _lookup_key(m.group(1))
+        if key is None:
+            return m.group(0)
+        if module_aliases and key in module_aliases:
+            return module_aliases[key]
+        from helpers.module_discovery import db_stem_from_filename, dir_name_to_file_name
+        return dir_name_to_file_name(db_stem_from_filename(Path(db_aliases[key]).name))
 
     resolved = _VAR_RE.sub(_replace_db, cmd)
+    resolved = _MOD_VAR_RE.sub(_replace_mod, resolved)
     resolved = resolved.replace("<path>", os.devnull)
 
     # Strip shell redirections (subprocess.run captures output already)
@@ -727,7 +753,6 @@ def main():
 
     workspace = _WORKSPACE_ROOT
     output_dir = Path(args.output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Parsing QA plan: {plan_path}", file=sys.stderr)
     all_tests = parse_qa_plan(plan_path)
@@ -759,8 +784,10 @@ def main():
         print(f"\nRunnable: {len(runnable)}")
         return
 
+    output_dir.mkdir(parents=True, exist_ok=True)
+
     print("Resolving DB path aliases...", file=sys.stderr)
-    db_aliases = resolve_db_paths(workspace)
+    db_aliases, module_aliases = _resolve_db_and_module_aliases(workspace)
     print(f"Resolved {len(db_aliases)} DB aliases", file=sys.stderr)
 
     runnable: list[TestCase] = []
@@ -770,7 +797,7 @@ def main():
         if not tc.is_runnable:
             skipped.append(tc)
             continue
-        cmd_parts = resolve_command(tc.command, db_aliases, workspace)
+        cmd_parts = resolve_command(tc.command, db_aliases, workspace, module_aliases=module_aliases)
         if cmd_parts is None:
             skipped.append(tc)
             continue

@@ -161,7 +161,7 @@ All saved files must include a provenance header: generation date, module name, 
 **Follow-up suggestions:**
 
 - `/audit <module> <function>` -- deeper audit on confirmed findings
-- `/taint <module> <function> --cross-module` -- trace cross-module impact
+- `/taint <module> <function>` -- trace cross-module impact
 - `/hunt-plan hypothesis <module> <function>` -- plan PoC development for confirmed findings
 
 ## Error Handling

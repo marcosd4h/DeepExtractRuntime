@@ -54,7 +54,7 @@ def cleanup_workspace(
     elif workspace_root is not None:
         eff_agent_dir = Path(workspace_root) / ".claude"
     else:
-        from .db_paths import _auto_workspace_root
+        from helpers.db_paths import _auto_workspace_root
         resolved_ws = _auto_workspace_root()
         eff_agent_dir = (
             (resolved_ws / ".claude")
@@ -130,7 +130,7 @@ def cleanup_workspace(
 
     cache_root = eff_agent_dir / "cache"
     if not dry_run:
-        from .cache import evict_stale
+        from helpers.cache import evict_stale
         eviction = evict_stale(cache_root=cache_root)
         result["cache_evicted"] = eviction["evicted"]
     else:

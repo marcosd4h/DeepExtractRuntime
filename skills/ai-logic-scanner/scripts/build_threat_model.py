@@ -84,7 +84,21 @@ def _infer_attacker_model(service_type: str) -> str:
 # ---------------------------------------------------------------------------
 
 def _discover_entry_points(db_path: str) -> list[dict]:
-    """Run discover_entrypoints.py and return the entry point list."""
+    """Run rank_entrypoints.py (falling back to discover_entrypoints.py) and return ranked entry points."""
+    ranked = run_skill_script(
+        "map-attack-surface",
+        "rank_entrypoints.py",
+        [db_path, "--json"],
+        timeout=120,
+        json_output=True,
+    )
+    if ranked.get("success"):
+        json_data = ranked.get("json_data", {})
+        if isinstance(json_data, dict):
+            entries = json_data.get("ranked", [])
+            if isinstance(entries, list) and entries:
+                return entries
+
     result = run_skill_script(
         "map-attack-surface",
         "discover_entrypoints.py",
@@ -142,37 +156,52 @@ def _load_module_profile(db_path: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def _build_shared_state_profile(db_path: str) -> dict[str, Any]:
-    """Map shared global variables accessed by multiple functions."""
-    result = run_skill_script(
-        "data-flow-tracer",
-        "global_state_map.py",
-        [db_path, "--shared-only", "--json"],
-        timeout=60,
-        json_output=True,
-    )
-    if not result.get("success"):
-        status_message("data-flow-tracer unavailable: shared globals data will be empty")
-        return {"shared_globals_count": 0, "top_shared_globals": []}
-    json_data = result.get("json_data", {})
-    if not isinstance(json_data, dict):
+    """Map shared global variables accessed by 2+ functions directly from the DB."""
+    readers: dict[str, set[str]] = {}
+    writers: dict[str, set[str]] = {}
+
+    try:
+        with open_individual_analysis_db(db_path) as db:
+            for func in db.get_all_functions():
+                fname = func.function_name
+                if not fname:
+                    continue
+                accesses = parse_json_safe(func.global_var_accesses)
+                if not isinstance(accesses, list):
+                    continue
+                for acc in accesses:
+                    if not isinstance(acc, dict):
+                        continue
+                    g_name = acc.get("name") or acc.get("address") or ""
+                    if not g_name:
+                        continue
+                    access_type = str(acc.get("access_type", "")).lower()
+                    if "write" in access_type:
+                        writers.setdefault(g_name, set()).add(fname)
+                    if "read" in access_type or "write" not in access_type:
+                        readers.setdefault(g_name, set()).add(fname)
+    except Exception:
         return {"shared_globals_count": 0, "top_shared_globals": []}
 
-    globals_list = json_data.get("globals", [])
-    top_globals = sorted(
-        globals_list,
-        key=lambda g: len(g.get("readers", [])) + len(g.get("writers", [])),
+    shared_names = [
+        name for name in (set(readers) | set(writers))
+        if len(readers.get(name, set()) | writers.get(name, set())) >= 2
+    ]
+    top_names = sorted(
+        shared_names,
+        key=lambda n: (len(readers.get(n, set())) + len(writers.get(n, set())), n),
         reverse=True,
     )[:15]
 
     return {
-        "shared_globals_count": len(globals_list),
+        "shared_globals_count": len(shared_names),
         "top_shared_globals": [
             {
-                "name": g.get("name", g.get("address", "unknown")),
-                "readers": len(g.get("readers", [])),
-                "writers": len(g.get("writers", [])),
+                "name": name,
+                "readers": len(readers.get(name, set())),
+                "writers": len(writers.get(name, set())),
             }
-            for g in top_globals
+            for name in top_names
         ],
     }
 

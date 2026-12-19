@@ -64,7 +64,7 @@ python .claude/skills/rpc-interface-analysis/scripts/resolve_rpc_interface.py <m
 
 Present: interface UUIDs, versions, endpoints, protocols, service names, procedure names, risk tiers.
 
-### Step 2: `/rpc surface [module]` -- Attack Surface Ranking
+### Step 3: `/rpc surface [module]` -- Attack Surface Ranking
 
 Use the **rpc-interface-analysis** skill:
 
@@ -78,7 +78,7 @@ python .claude/skills/rpc-interface-analysis/scripts/map_rpc_surface.py --system
 
 Present: ranked interfaces by risk tier (critical > high > medium > low), procedure counts, service associations. Highlight remote-reachable and named-pipe interfaces.
 
-### Step 3: `/rpc audit <module>` -- Security Audit
+### Step 4: `/rpc audit <module>` -- Security Audit
 
 Requires the module's analysis DB. Run in sequence:
 
@@ -99,7 +99,7 @@ Present: security findings ranked by severity -- missing impersonation, missing 
 
 When generating Mermaid attack surface diagrams for `ncalrpc`-only services, label the attacker node as "Medium-IL Caller (standard user process)" -- not "Low-IL / Medium-IL". LRPC endpoints are not accessible to Low Integrity or AppContainer processes without explicit DACL grants.
 
-### Step 4: `/rpc trace <module> <function>` -- Handler Chain Trace
+### Step 5: `/rpc trace <module> <function>` -- Handler Chain Trace
 
 Requires the module's analysis DB. Run:
 
@@ -109,7 +109,7 @@ python .claude/skills/rpc-interface-analysis/scripts/trace_rpc_chain.py <db_path
 
 Present: RPC context (interface UUID, opnum, protocol, service), call chain with depths, dangerous sinks reachable, depth to first sink. Include a Mermaid call-chain diagram for the top path.
 
-### Step 5: `/rpc clients <uuid>` -- Find Interface Consumers
+### Step 6: `/rpc clients <uuid>` -- Find Interface Consumers
 
 ```bash
 python .claude/skills/rpc-interface-analysis/scripts/find_rpc_clients.py <uuid> --json
@@ -117,7 +117,7 @@ python .claude/skills/rpc-interface-analysis/scripts/find_rpc_clients.py <uuid> 
 
 Present: server implementations and client consumers, grouped by module, with service and protocol details.
 
-### Step 6: `/rpc topology [module]` -- RPC Client-Server Topology
+### Step 7: `/rpc topology [module]` -- RPC Client-Server Topology
 
 Use the **rpc-interface-analysis** skill:
 
@@ -131,7 +131,7 @@ python .claude/skills/rpc-interface-analysis/scripts/rpc_topology.py <module> --
 
 Present: topology entries (interface UUID, risk tier, procedure count, server/client binaries, services, protocols, pipe names, ALPC endpoints, TCP ports). Group by service where helpful.
 
-### Step 7: `/rpc blast-radius <module or uuid>` -- Co-Hosted Interface Impact
+### Step 8: `/rpc blast-radius <module or uuid>` -- Co-Hosted Interface Impact
 
 **For module**: Resolve interfaces first, then call `compute_blast_radius` for each via inline Python:
 
@@ -155,7 +155,7 @@ result = idx.compute_blast_radius("<uuid>")
 
 Present: target interface info, sibling interfaces (co-hosted in same service/binary), aggregate procedure count, combined protocol set, risk escalation notes.
 
-### Step 8: `/rpc stubs <uuid>` -- C# Stub Parameter Signatures
+### Step 9: `/rpc stubs <uuid>` -- C# Stub Parameter Signatures
 
 Use inline Python to call the RPC index:
 

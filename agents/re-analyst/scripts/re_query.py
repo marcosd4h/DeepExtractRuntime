@@ -49,7 +49,7 @@ from _common import (  # noqa: E402
     resolve_function,
     search_functions_by_pattern,
 )
-from helpers.errors import ErrorCode, db_error_handler, log_warning, safe_parse_args  # noqa: E402
+from helpers.errors import ErrorCode, ScriptError, db_error_handler, log_warning, safe_parse_args  # noqa: E402
 from helpers.individual_analysis_db.records import has_real_decompiled  # noqa: E402
 from helpers.json_output import emit_json, emit_json_list  # noqa: E402
 from helpers.script_runner import get_workspace_args  # noqa: E402
@@ -462,7 +462,14 @@ def export_listing(db_path: str, with_classification: bool = False, as_json: boo
 
         exports = parse_json_safe(fi.exports) or []
         if not exports:
-            print("No exports found in this module.")
+            if as_json:
+                emit_json({
+                    "module": fi.file_name if fi else "(unknown)",
+                    "export_count": 0,
+                    "exports": [],
+                })
+            else:
+                print("No exports found in this module.")
             return
 
         # If classification requested, look up each export's function record
@@ -605,7 +612,7 @@ def main() -> None:
     parser.add_argument("db_path", help="Path to the individual analysis DB")
     parser.add_argument("--json", action="store_true", help="Output as JSON")
 
-    group = parser.add_mutually_exclusive_group(required=True)
+    group = parser.add_mutually_exclusive_group(required=False)
     group.add_argument("--overview", action="store_true", help="Module overview (identity, stats, classes)")
     group.add_argument("--function", dest="function_name", help="Look up a specific function")
     group.add_argument("--class", dest="class_name", help="List all methods of a class")
@@ -618,12 +625,28 @@ def main() -> None:
     parser.add_argument("--with-classification", action="store_true",
                         help="Include classification data with --exports")
     parser.add_argument("--id", type=int, dest="function_id",
-                        help="Look up function by ID (alternative to --function <name>)")
+                        help="Look up function by ID (standalone or alongside --function)")
 
     args = safe_parse_args(parser)
 
+    if not any([
+        args.overview,
+        args.function_name,
+        args.function_id is not None,
+        args.class_name,
+        args.exports,
+        args.search_pattern,
+    ]):
+        emit_error(
+            "Specify one of --overview, --function, --id, --class, --exports, or --search",
+            ErrorCode.INVALID_ARGS,
+        )
+
     if args.function_id is not None:
-        args.function_id = validate_function_id(args.function_id)
+        try:
+            args.function_id = validate_function_id(args.function_id)
+        except ScriptError as exc:
+            emit_error(str(exc), exc.code)
 
     db_path = _resolve_db_path(args.db_path)
 
@@ -633,7 +656,7 @@ def main() -> None:
     with db_error_handler(db_path, "re_query"):
         if args.overview:
             module_overview(db_path, as_json=force_json)
-        elif args.function_name or args.function_id:
+        elif args.function_name or args.function_id is not None:
             function_with_context(
                 db_path,
                 function_name=args.function_name,

@@ -519,7 +519,12 @@ def load_pipeline(yaml_path: str | Path) -> PipelineDef:
             ErrorCode.NO_DATA,
         )
 
-    path = Path(yaml_path).expanduser().resolve()
+    raw_path = Path(yaml_path).expanduser()
+    path = raw_path.resolve()
+    if not path.exists() and not raw_path.is_absolute():
+        runtime_candidate = (Path(__file__).resolve().parent.parent / raw_path).resolve()
+        if runtime_candidate.exists():
+            path = runtime_candidate
     if not path.exists():
         raise ScriptError(f"Pipeline file not found: {path}", ErrorCode.NOT_FOUND)
 

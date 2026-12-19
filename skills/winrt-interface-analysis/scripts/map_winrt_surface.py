@@ -17,7 +17,7 @@ from pathlib import Path
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
-from _common import WinrtServer, emit_json, parse_context, require_winrt_index
+from _common import CONTEXT_CHOICES, WinrtServer, emit_json, normalize_context, parse_context, require_winrt_index
 from helpers.errors import safe_parse_args
 
 _TIER_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -40,7 +40,8 @@ def main() -> None:
     parser.add_argument("--top", type=int, default=0, help="Show top N servers")
     parser.add_argument("--tier", type=str.lower, choices=["critical", "high", "medium", "low"],
                         help="Filter to a specific risk tier")
-    parser.add_argument("--context", help="Filter by access context")
+    parser.add_argument("--context", type=normalize_context, choices=CONTEXT_CHOICES,
+                        help="Filter by access context")
     parser.add_argument("--privileged-only", action="store_true",
                         help="Only show servers on privileged processes")
     args = safe_parse_args(parser)

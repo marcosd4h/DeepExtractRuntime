@@ -45,9 +45,9 @@ def main() -> None:
     findings: list[dict] = []
 
     with db_error_handler(db_resolved):
-        db = open_individual_analysis_db(db_resolved)
-        file_info = db.get_file_info()
-        module_name = file_info.file_name if file_info else Path(db_resolved).stem
+        with open_individual_analysis_db(db_resolved) as db:
+            file_info = db.get_file_info()
+            module_name = file_info.file_name if file_info else Path(db_resolved).stem
 
     servers = idx.get_servers_for_module(module_name)
     if not servers:

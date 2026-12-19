@@ -91,7 +91,7 @@ If validation fails, report the errors and stop. On success, use `result.resolve
      ```
    These two scripts together provide the data needed to synthesize the explanation.
 
-  **Deep mode** (when the user requests `--depth 2` or thorough analysis): Run these scripts in parallel: `classify_function.py` (classification), `chain_analysis.py --depth 2` (call context), and `forward_trace.py` (data flow per parameter). These provide equivalent multi-skill context.
+  **Deep mode** (when the user requests `--depth 2` or thorough analysis): Run these scripts in parallel: `classify_function.py` (classification), `chain_analysis.py --depth 2` (call context), and `build_dossier.py` (security context and data exposure). These provide equivalent multi-skill context.
 
 3. **Pre-Synthesis Comprehension Gate**
 

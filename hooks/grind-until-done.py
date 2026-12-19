@@ -316,7 +316,8 @@ def main() -> None:
     )
 
     session_id = resolve_session_id(stdin_data)
-    scratchpad_path = _find_scratchpad(session_id, scratchpads_dir)
+    safe_sid = sanitize_session_id(session_id)
+    scratchpad_path = _find_scratchpad(safe_sid, scratchpads_dir)
 
     # Opportunistic stale cleanup (non-blocking, best-effort)
     _cleanup_stale(scratchpads_dir)

@@ -134,8 +134,8 @@ python .claude/agents/triage-coordinator/scripts/generate_analysis_plan.py <db_p
 | Goal | Skills invoked | Steps | Typical time |
 |------|---------------|-------|-------------|
 | `triage` | classify-functions, map-attack-surface | 3 | ~6s |
-| `security` | triage + map-attack-surface (rank), callgraph-tracer, security-dossier (x5), ai-taint-scanner (x3) | 13 | ~8s |
-| `full` | security + reconstruct-types, + conditional COM | 12+ | ~10s |
+| `security` | triage + map-attack-surface (rank), callgraph-tracer, security-dossier (up to x5) | 5-10 | ~8s |
+| `full` | security + reconstruct-types, import-export-resolver, + conditional COM | 8-14 | ~10s |
 | `understand-function` | classify-functions, decompiled-code-extractor, callgraph-tracer (x2), security-dossier | 5 | ~1.5s |
 | `types` | reconstruct-types, + conditional com-interface-reconstruction | 1-2 | ~2s |
 
@@ -162,11 +162,9 @@ Phase 2   rank_entrypoints         map-attack-surface/rank_entrypoints.py
           call_graph_stats         callgraph-tracer/build_call_graph.py
 
 Phase 3   dossier_{func} x5       security-dossier/build_dossier.py  (top-5 ranked entries)
-
-Phase 4   taint_{func} x3        ai-taint-scanner                   (top-3 ranked entries)
 ```
 
-Output includes: category distribution, ranked entry points with attack scores, security dossiers per top entry, taint sink reachability with guard bypass analysis, and prioritized next steps (`/explain`, `/audit`, `/taint`, `/search`).
+Output includes: category distribution, ranked entry points with attack scores, security dossiers per top entry, and prioritized next steps (`/explain`, `/audit`, `/taint`, `/search`). Deep taint analysis is delegated separately via `/taint` / the `taint-scanner` subagent.
 
 **Plan generation mode** produces structured JSON describing parallel/sequential phases for the parent agent to orchestrate:
 
@@ -471,6 +469,9 @@ Each module also has `extracted_code/{module}/module_profile.json` with pre-comp
 .claude/agents/
   registry.json                                 # Machine-readable agent contracts
   README.md                                     # This file
+  _shared/
+    __init__.py                                 # Shared agent utilities package
+    pipeline_helpers.py                         # Shared top-N, flag, and entrypoint helpers
   re-analyst.md                                 # RE analyst subagent definition
   triage-coordinator.md                         # Triage coordinator subagent definition
   type-reconstructor.md                         # Type reconstructor subagent definition
@@ -478,8 +479,10 @@ Each module also has `extracted_code/{module}/module_profile.json` with pre-comp
   code-lifter.md                                # Code lifter subagent definition
   memory-corruption-scanner.md                  # Memory corruption scanner subagent definition
   logic-scanner.md                              # Logic scanner subagent definition
+  taint-scanner.md                              # Taint scanner subagent definition
   re-analyst/
     scripts/
+      _common.py                                # Shared utilities
       re_query.py                               # Structured RE queries
       explain_function.py                       # Function explanation generator
   triage-coordinator/

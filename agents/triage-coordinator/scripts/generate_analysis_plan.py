@@ -37,6 +37,7 @@ from _common import (
 )
 from helpers.errors import ErrorCode, emit_error, safe_parse_args
 from helpers.json_output import emit_json
+from helpers.script_runner import get_workspace_args
 
 
 # ---------------------------------------------------------------------------
@@ -160,10 +161,9 @@ def _security_plan(db_path: str, chars) -> list[dict]:
             {
                 "skill": "callgraph-tracer",
                 "script": "build_call_graph.py",
-                "args": [db_path, "--stats"],
+                "args": [db_path, "--stats", "--json"],
                 "task": "Compute call graph statistics",
                 "output_key": "call_graph_stats",
-                "note": "Text output; no --json flag available",
             },
         ],
     })
@@ -238,10 +238,9 @@ def _full_plan(db_path: str, chars) -> list[dict]:
         {
             "skill": "callgraph-tracer",
             "script": "build_call_graph.py",
-            "args": [db_path, "--stats"],
+            "args": [db_path, "--stats", "--json"],
             "task": "Build call graph",
             "output_key": "call_graph_stats",
-            "note": "Text output; no --json flag available",
         },
         {
             "skill": "reconstruct-types",
@@ -322,7 +321,7 @@ def _full_plan(db_path: str, chars) -> list[dict]:
                     "classify_triage", "classify_full",
                     "discover_entrypoints", "rank_entrypoints",
                     "call_graph_stats", "list_types",
-                    "module_context", "com_interfaces",
+                    "com_interfaces",
                     "security_dossiers",
                 ],
             },
@@ -350,10 +349,9 @@ def _function_plan(db_path: str, function_name: str, chars) -> list[dict]:
                 {
                     "skill": "decompiled-code-extractor",
                     "script": "extract_function_data.py",
-                    "args": [db_path, function_name],
+                    "args": [db_path, "--function", function_name, "--json"],
                     "task": f"Extract full data for {function_name}",
                     "output_key": "function_data",
-                    "note": "No --json flag; output is text-formatted",
                 },
                 {
                     "skill": "callgraph-tracer",
@@ -469,7 +467,7 @@ def _types_plan(db_path: str, chars) -> list[dict]:
             {
                 "skill": "reconstruct-types",
                 "script": "generate_header.py",
-                "args": [db_path, "--all-classes"],
+                "args": [db_path, "--all"],
                 "task": "Generate compilable header files",
                 "output_key": "headers",
             },
@@ -635,9 +633,16 @@ def main() -> None:
     args = safe_parse_args(parser)
 
     db_path = resolve_db_path(args.db_path)
+    if args.goal == "understand-function" and not args.function_name:
+        emit_error("Function name required for understand-function goal", ErrorCode.INVALID_ARGS)
+    if not Path(db_path).is_file():
+        emit_error(f"Database not found: {db_path}", ErrorCode.NOT_FOUND)
+
     plan = generate_plan(db_path, args.goal, args.function_name)
 
-    if args.json:
+    ws_args = get_workspace_args(args)
+    force_json = args.json or bool(ws_args["workspace_dir"])
+    if force_json:
         emit_json(plan, default=str)
     else:
         print_text_plan(plan)

@@ -18,6 +18,7 @@ _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
 from _common import (
+    WORKSPACE_ROOT,
     ImportExportIndex,
     cache_result,
     emit_error,
@@ -38,6 +39,18 @@ def build_index(tracking_db: str | None, *, no_cache: bool = False) -> dict:
             "to verify available modules.",
             "NOT_FOUND",
         )
+    resolved_path = Path(resolved)
+    if not resolved_path.is_file():
+        alt_path = WORKSPACE_ROOT / resolved
+        if alt_path.is_file():
+            resolved_path = alt_path
+        else:
+            emit_error(
+                f"Tracking database not found: {resolved}. Run find_module_db.py --list "
+                "to verify available modules.",
+                "NOT_FOUND",
+            )
+    resolved = str(resolved_path)
 
     if not no_cache:
         cached = get_cached(str(resolved), "import_export_index")

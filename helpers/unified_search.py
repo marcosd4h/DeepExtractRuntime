@@ -82,7 +82,7 @@ if str(_RUNTIME_ROOT) not in sys.path:
 from helpers.db_paths import _auto_workspace_root  # noqa: E402
 _WORKSPACE_ROOT = _auto_workspace_root()
 
-from helpers.errors import ErrorCode, emit_error, log_warning, safe_parse_args  # noqa: E402
+from helpers.errors import ErrorCode, ScriptError, db_error_handler, emit_error, log_warning, safe_parse_args  # noqa: E402
 from helpers.json_output import emit_json  # noqa: E402
 from helpers.progress import status_message  # noqa: E402
 from helpers.individual_analysis_db import open_individual_analysis_db, parse_json_safe, escape_like, LIKE_ESCAPE  # noqa: E402
@@ -926,31 +926,32 @@ def run_search(
     function_index = load_function_index_for_db(db_path)
     mk = dict(mode=mode, fuzzy_threshold=fuzzy_threshold)
 
-    with open_individual_analysis_db(db_path) as db:
-        if "name" in dimensions:
-            _search_names(db, function_index, query, results,
-                          limit_per_dimension, **mk)
-        if "signature" in dimensions:
-            _search_signatures(db, query, results,
-                               limit_per_dimension, **mk)
-        if "string" in dimensions:
-            _search_strings(db, query, results,
-                            limit_per_dimension, **mk)
-        if "api" in dimensions:
-            _search_apis(db, query, results,
-                         limit_per_dimension, **mk)
-        if "dangerous" in dimensions:
-            _search_dangerous_apis(db, query, results,
+    with db_error_handler(db_path, "unified search", fatal=False):
+        with open_individual_analysis_db(db_path) as db:
+            if "name" in dimensions:
+                _search_names(db, function_index, query, results,
+                              limit_per_dimension, **mk)
+            if "signature" in dimensions:
+                _search_signatures(db, query, results,
                                    limit_per_dimension, **mk)
-        if "class" in dimensions:
-            _search_classes(db, query, results,
-                           limit_per_dimension, **mk)
-        if "export" in dimensions:
-            _search_exports(db, query, results,
-                            limit_per_dimension, **mk)
-        if "import" in dimensions:
-            _search_imports(db, query, results,
-                            limit_per_dimension, **mk)
+            if "string" in dimensions:
+                _search_strings(db, query, results,
+                                limit_per_dimension, **mk)
+            if "api" in dimensions:
+                _search_apis(db, query, results,
+                             limit_per_dimension, **mk)
+            if "dangerous" in dimensions:
+                _search_dangerous_apis(db, query, results,
+                                       limit_per_dimension, **mk)
+            if "class" in dimensions:
+                _search_classes(db, query, results,
+                               limit_per_dimension, **mk)
+            if "export" in dimensions:
+                _search_exports(db, query, results,
+                                limit_per_dimension, **mk)
+            if "import" in dimensions:
+                _search_imports(db, query, results,
+                                limit_per_dimension, **mk)
 
     results.apply_multi_dimension_bonus()
     if sort == "score":
@@ -1114,7 +1115,6 @@ def main() -> None:
     if args.all:
         db_paths = _discover_module_dbs(workspace)
         if not db_paths:
-            from helpers.errors import ErrorCode, emit_error
             emit_error("No analysis databases found in extracted_dbs/.", ErrorCode.NO_DATA)
 
         from helpers.config import get_config_value
@@ -1177,8 +1177,11 @@ def main() -> None:
         resolved = workspace / db_path
     db_path = str(resolved)
 
-    sr = run_search(db_path, args.query, dimensions, args.limit,
-                    **search_kwargs)
+    try:
+        sr = run_search(db_path, args.query, dimensions, args.limit,
+                        **search_kwargs)
+    except ScriptError as exc:
+        emit_error(str(exc), exc.code)
     print_results(sr, args.query, db_path, as_json=args.json)
 
 

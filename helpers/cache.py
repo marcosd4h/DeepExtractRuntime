@@ -131,6 +131,35 @@ def _db_mtime_ns(db_path: str) -> int | None:
         return None
 
 
+def _atomic_replace(src: str, dst: str, retries: int = 8) -> bool:
+    """Atomically replace *dst* with *src*, retrying transient Windows lock races.
+
+    On Windows, concurrent readers or parallel writers targeting the same cache
+    entry can transiently raise ``PermissionError`` (``WinError 5``).  Retries
+    with bounded exponential backoff; if another process has already populated
+    *dst* after all retries, returns ``False`` so the caller can clean up *src*
+    without failing the analysis.
+    """
+    delay = 0.01
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return True
+        except PermissionError:
+            if attempt == retries - 1:
+                if Path(dst).is_file():
+                    _log.debug(
+                        "Cache replace contended on %s after %d attempts; keeping existing entry",
+                        dst,
+                        retries,
+                    )
+                    return False
+                raise
+            time.sleep(delay)
+            delay = min(delay * 1.5, 0.15)
+    return False
+
+
 def cache_result(
     db_path: str,
     operation: str,
@@ -161,16 +190,17 @@ def cache_result(
     fd, tmp = tempfile.mkstemp(
         dir=str(path.parent), suffix=".tmp", prefix=f".{key}_"
     )
+    replaced = False
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(envelope, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, str(path))
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+        replaced = _atomic_replace(tmp, str(path))
+    finally:
+        if not replaced and os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     _evict_if_over_limit(path)
     return path

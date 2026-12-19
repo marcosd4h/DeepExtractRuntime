@@ -88,12 +88,12 @@ module_dir = resolve_module_dir("appinfo.dll")  # -> extracted_code/appinfo_dll/
 **Pipeline:**
 
 1. Everything from triage, plus:
-2. `map-attack-surface/rank_entrypoints.py --json --top 10` -- ranked by attack value
-3. `callgraph-tracer/build_call_graph.py --stats --json` -- graph topology
-4. `security-dossier/build_dossier.py <func> --callee-depth 4 --json` -- per top-5 entry points
-5. AI taint analysis via `ai-taint-scanner` -- per top-3 ranked entry points. LLM-driven taint tracing with trust boundary analysis and skeptic verification.
+2. `map-attack-surface/rank_entrypoints.py <db_path> --json --top 10` -- ranked by attack value
+3. `callgraph-tracer/build_call_graph.py <db_path> --stats` -- graph topology
+4. `security-dossier/build_dossier.py <db_path> --function <func> --callee-depth 2 --json` -- per top-5 entry points
+5. _Recommended follow-up (parent / `/taint` command):_ delegate deep taint analysis to the `taint-scanner` subagent (`ai-taint-scanner`) on top-ranked entry points.
 
-**Output:** Risk-prioritized entry points, security dossiers, taint sink reachability with guard bypass analysis, dangerous operation paths, recommended audit targets.
+**Output:** Risk-prioritized entry points, call graph topology, security dossiers, dangerous operation paths, recommended audit targets.
 
 ### 3. Full Analysis (`--goal full`)
 
@@ -101,11 +101,12 @@ module_dir = resolve_module_dir("appinfo.dll")  # -> extracted_code/appinfo_dll/
 
 **Pipeline:**
 
-1. Everything from security (including AI taint analysis on top-3 entry points), plus:
-2. `reconstruct-types/list_types.py --json` -- class/type inventory
-3. _Conditional:_ `com-interface-reconstruction/scan_com_interfaces.py` (if COM-heavy)
+1. Everything from security, plus:
+2. `reconstruct-types/list_types.py <db_path> --json` -- class/type inventory
+3. `import-export-resolver/module_deps.py --json` -- PE-level module dependency overview (when tracking DB exists)
+4. _Conditional:_ `com-interface-reconstruction/scan_com_interfaces.py <db_path> --json` (if COM-heavy)
 
-**Output:** Everything from triage + security + AI taint analysis + type inventory + specialized analysis based on module traits.
+**Output:** Everything from triage + security + type inventory + module dependencies + specialized analysis based on module traits.
 
 ### 4. Understand Function (`--goal understand-function --function <name>`)
 
@@ -113,13 +114,13 @@ module_dir = resolve_module_dir("appinfo.dll")  # -> extracted_code/appinfo_dll/
 
 **Pipeline:**
 
-1. `classify-functions/classify_function.py <func> --json` -- purpose classification
-2. `decompiled-code-extractor/extract_function_data.py <func> --json` -- full data (decompiled + assembly + xrefs)
-3. `callgraph-tracer/build_call_graph.py --function <func> --depth 2 --json` -- call chain
-4. `security-dossier/build_dossier.py <func> --callee-depth 4 --json` -- security context
-5. _Conditional:_ AI taint analysis via `ai-taint-scanner` -- taint to dangerous sinks (run when function has dangerous callees or is security-classified)
+1. `classify-functions/classify_function.py <db_path> --function <func> --json` -- purpose classification
+2. `decompiled-code-extractor/extract_function_data.py <db_path> --function <func> --json` -- full data (decompiled + assembly + xrefs)
+3. `callgraph-tracer/build_call_graph.py <db_path> --neighbors <func>` and `--reachable <func> --max-depth 2` -- call chain
+4. `security-dossier/build_dossier.py <db_path> --function <func> --callee-depth 2 --json` -- security context
+5. _Recommended follow-up:_ delegate to `taint-scanner` (`/taint`) when the function has dangerous callees or is security-classified.
 
-**Output:** Complete function understanding: purpose, call chain, security implications, taint sink reachability (when applicable).
+**Output:** Complete function understanding: purpose, call chain, security implications, and recommended follow-up targets.
 
 ### 5. Type Reconstruction (`--goal types`)
 
@@ -163,6 +164,12 @@ critical steps or produces inconsistent output.
 | 9   | **batch-lift**                   | Lift function groups together             | `collect_functions.py`, `prepare_batch_lift.py`                                                                        |
 | 10  | **import-export-resolver**       | PE import/export cross-module resolution  | `query_function.py`, `build_index.py`, `module_deps.py`, `resolve_forwarders.py`                                       |
 | 11  | **ai-taint-scanner**             | AI-driven taint analysis with trust boundary analysis | `build_threat_model.py`, `prepare_context.py`                                                                          |
+| 12  | **ai-memory-corruption-scanner** | AI-driven memory corruption scanning      | `build_threat_model.py`, `prepare_context.py`                                                                          |
+| 13  | **ai-logic-scanner**             | AI-driven logic vulnerability scanning    | `build_threat_model.py`, `prepare_context.py`                                                                          |
+| 14  | **function-index**               | Fast function-to-file & library lookup    | `lookup_function.py`, `index_functions.py`, `resolve_function_file.py`                                                 |
+| 15  | **rpc-interface-analysis**       | RPC interface surface & security analysis | `resolve_rpc_interface.py`, `map_rpc_surface.py`, `audit_rpc_security.py`, `trace_rpc_chain.py`, `find_rpc_clients.py`, `rpc_topology.py` |
+| 16  | **com-interface-analysis**       | COM server surface & EoP analysis         | `resolve_com_server.py`, `map_com_surface.py`, `enumerate_com_methods.py`, `classify_com_entrypoints.py`, `audit_com_security.py`, `find_com_privesc.py` |
+| 17  | **winrt-interface-analysis**     | WinRT server surface & EoP analysis       | `resolve_winrt_server.py`, `map_winrt_surface.py`, `enumerate_winrt_methods.py`, `classify_winrt_entrypoints.py`, `audit_winrt_security.py`, `find_winrt_privesc.py` |
 
 ### Script Location Pattern
 

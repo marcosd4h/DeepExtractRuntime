@@ -198,7 +198,7 @@ All saved files must include a provenance header: generation date, module name, 
 **Follow-up suggestions:**
 
 - `/audit <module> <function>` -- full deep audit on critical findings
-- `/taint <module> <function> --cross-module` -- trace critical findings across DLL boundaries
+- `/taint <module> <function>` -- trace critical findings across DLL boundaries
 - `/hunt-plan hypothesis <module> <function>` -- plan PoC for confirmed findings
 - `/lift-class <module> <class>` -- lift flagged class for manual code review
 - `/rpc audit <module>` -- inspect interface-level RPC security findings

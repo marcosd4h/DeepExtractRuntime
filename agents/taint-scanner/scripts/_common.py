@@ -5,7 +5,14 @@ model using the threat model and callgraph context prepared by ai-taint-scanner
 skill scripts. This _common.py exists for infrastructure consistency.
 """
 from __future__ import annotations
+
+import sys
 from pathlib import Path
+
+_AGENT_DIR = str(Path(__file__).resolve().parents[3])
+if _AGENT_DIR not in sys.path:
+    sys.path.insert(0, _AGENT_DIR)
+
 from skills._shared import bootstrap, make_db_resolvers
 
 WORKSPACE_ROOT = bootstrap(__file__)

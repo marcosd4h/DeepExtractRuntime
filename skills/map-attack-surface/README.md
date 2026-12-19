@@ -111,4 +111,4 @@ map-attack-surface/
 - [callgraph-tracer](../callgraph-tracer/SKILL.md) -- Trace call chains across modules
 - [classify-functions](../classify-functions/SKILL.md) -- Classify all functions by purpose
 - [com-interface-reconstruction](../com-interface-reconstruction/SKILL.md) -- Reconstruct COM interfaces
-- [verify-decompiled](../verify-decompiled/SKILL.md) -- Verify decompiler accuracy
+- [reconstruct-types](../reconstruct-types/SKILL.md) -- Reconstruct C/C++ struct layouts

@@ -59,7 +59,7 @@ If validation fails, report the errors and stop. On success, use `result.resolve
    Use the **callgraph-tracer** skill (`module_dependencies.py --module <name>`) for each module's inbound/outbound dependencies. Then use `module_dependencies.py --shared-functions <A> <B>` to find specific function calls between each pair.
 
 4. **PE-level import/export dependency analysis**
-   Use the **import-export-resolver** skill (`module_deps.py --module <name> --json`) for each module to surface PE-level dependencies, forwarding chains, and shared consumers. Then use `resolve_forwarders.py --module <name> --json` to identify export forwarders that mask the true implementation module. This complements the call-graph-based dependency analysis from Step 3 with loader-level ground truth.
+   Use the **import-export-resolver** skill (`module_deps.py --module <name> --json`) for each module to surface PE-level dependencies, forwarding chains, and shared consumers. Then use `resolve_forwarders.py --module <name> --all --json` to identify export forwarders that mask the true implementation module. This complements the call-graph-based dependency analysis from Step 3 with loader-level ground truth.
 
 5. **API surface comparison**
    Use the **generate-re-report** skill (`analyze_imports.py --exports --include-delay-load`) for each module. Compare: which import categories each module uses, whether one module's exports are consumed by the other, and shared imported DLLs.
@@ -95,9 +95,8 @@ If validation fails, report the errors and stop. On success, use `result.resolve
 - Step 1 is the starting point (no dependencies).
 - Step 2 depends on Step 1. Step 3 depends on Step 2.
 - Step 4 depends on Step 1 (needs module DBs resolved).
-- Steps 5 + 6 + 7 + 8 are independent per-module operations -- run them concurrently for each module.
-- Step 9 depends on Step 3 (needs inter-module function calls to select targets).
-- Step 10 depends on Step 9 (needs cross-module relationship data).
+- Steps 5 + 6 + 7 are independent per-module operations -- run them concurrently for each module.
+- Steps 8 + 9 depend on Step 3 (need inter-module function calls to select targets and relationships).
 - Step 10 depends on all previous steps.
 
 ## Output
@@ -110,7 +109,7 @@ All saved files must include a provenance header: generation date, workspace run
 
 - `/audit <module> <export>` -- security audit on an interesting cross-module export (includes cross-module resolution)
 - `/audit <module> <function>` -- security audit on shared attack surface functions
-- `/data-flow-cross forward <module> <function> --param N` -- trace data flow across module boundaries
+- `/taint <module> <function>` -- trace attacker-controlled data across module boundaries
 - `/explain <module> <function>` -- understand a function that appears in cross-module call chains
 
 ## Error Handling

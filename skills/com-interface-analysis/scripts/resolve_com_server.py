@@ -17,7 +17,7 @@ from pathlib import Path
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
-from _common import emit_json, is_clsid, parse_context, require_com_index
+from _common import CONTEXT_CHOICES, emit_json, is_clsid, normalize_context, parse_context, require_com_index
 from helpers.errors import safe_parse_args, emit_error
 
 
@@ -48,7 +48,8 @@ def main() -> None:
     parser.add_argument("--workspace", action="store_true",
                         help="Show workspace modules that implement COM servers")
     parser.add_argument("--json", action="store_true", help="JSON output")
-    parser.add_argument("--context", help="Filter by access context")
+    parser.add_argument("--context", type=normalize_context, choices=CONTEXT_CHOICES,
+                        help="Filter by access context")
     args = safe_parse_args(parser)
 
     if args.workspace:

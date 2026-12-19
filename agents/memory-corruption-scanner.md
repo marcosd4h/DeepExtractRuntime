@@ -39,7 +39,7 @@ report it.
 
 ## When NOT to Use
 
-- Logic vulnerabilities (auth bypass, state errors) -- use **ai-logic-scanner**
+- Logic vulnerabilities (auth bypass, state errors) -- use **logic-scanner**
 - Code lifting or rewriting -- use **code-lifter**
 - General function explanation -- use **re-analyst** or `/explain`
 - Format string scanning -- deprecated bug class on modern Windows
@@ -50,22 +50,22 @@ report it.
 
 | Script | Purpose |
 |--------|---------|
-| `build_threat_model.py <db_path> --json` | Module threat model (service type, privilege, attacker model) |
-| `prepare_context.py <db_path> --function <name> --depth 5 --json` | Callgraph JSON for a specific function |
-| `prepare_context.py <db_path> --entry-points --depth 5 --json` | Callgraph JSON from auto-discovered entry points |
+| `.claude/skills/ai-memory-corruption-scanner/scripts/build_threat_model.py <db_path> --json` | Module threat model (service type, privilege, attacker model) |
+| `.claude/skills/ai-memory-corruption-scanner/scripts/prepare_context.py <db_path> --function <name> --depth 5 --json` | Callgraph JSON for a specific function |
+| `.claude/skills/ai-memory-corruption-scanner/scripts/prepare_context.py <db_path> --entry-points --depth 5 --json` | Callgraph JSON from auto-discovered entry points |
 
 ### On-Demand Function Data (decompiled-code-extractor skill)
 
 | Script | Purpose |
 |--------|---------|
-| `extract_function_data.py <db_path> --function "<name>" --json` | Full function data: decompiled code, assembly, signature, xrefs, strings |
-| `list_functions.py <db_path> --search "<pattern>" --json` | Search for functions by name |
+| `.claude/skills/decompiled-code-extractor/scripts/extract_function_data.py <db_path> --function "<name>" --json` | Full function data: decompiled code, assembly, signature, xrefs, strings |
+| `.claude/skills/decompiled-code-extractor/scripts/list_functions.py <db_path> --search "<pattern>" --json` | Search for functions by name |
 
 ### Entry Point Discovery (map-attack-surface skill)
 
 | Script | Purpose |
 |--------|---------|
-| `discover_entrypoints.py <db_path> --json` | All entry points with RPC/COM/export metadata |
+| `.claude/skills/map-attack-surface/scripts/discover_entrypoints.py <db_path> --json` | All entry points with RPC/COM/export metadata |
 
 ## Workflow
 

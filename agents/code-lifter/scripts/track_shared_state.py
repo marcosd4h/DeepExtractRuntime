@@ -62,7 +62,7 @@ from _common import (
     load_state,
     save_state,
 )
-from helpers.errors import ErrorCode, emit_error, safe_parse_args
+from helpers.errors import ErrorCode, emit_error, log_warning, safe_parse_args
 from helpers.json_output import emit_json
 from helpers.script_runner import get_workspace_args
 
@@ -193,6 +193,7 @@ def record_field(
     c_type: str,
     source_func: Optional[str] = None,
     asm_verified: bool = False,
+    as_json: bool = False,
 ) -> None:
     """Record a struct field discovered during lifting."""
     class_name = _resolve_class(class_name)
@@ -201,12 +202,15 @@ def record_field(
 
     # Parse offset (supports 0x30, 48, 30h)
     offset_str = offset_str.strip()
-    if offset_str.startswith("0x") or offset_str.startswith("0X"):
-        offset = int(offset_str, 16)
-    elif offset_str.endswith("h") or offset_str.endswith("H"):
-        offset = int(offset_str[:-1], 16)
-    else:
-        offset = int(offset_str)
+    try:
+        if offset_str.startswith("0x") or offset_str.startswith("0X"):
+            offset = int(offset_str, 16)
+        elif offset_str.endswith("h") or offset_str.endswith("H"):
+            offset = int(offset_str[:-1], 16)
+        else:
+            offset = int(offset_str)
+    except ValueError:
+        emit_error(f"Invalid offset value: '{offset_str}'", ErrorCode.INVALID_ARGS)
 
     # Determine size from c_type.
     _POINTER_SIZES = {
@@ -253,7 +257,14 @@ def record_field(
         ida_name = f"field_{offset:02X}"
         state.setdefault("naming_map", {})[ida_name] = field_name
 
-    print(f"Recorded field: +0x{offset:02X} {c_type} {field_name} ({size}B)")
+    if as_json:
+        emit_json({
+            "class_name": class_name,
+            "recorded": True,
+            "field": field_entry,
+        })
+    else:
+        print(f"Recorded field: +0x{offset:02X} {c_type} {field_name} ({size}B)")
 
 
 def record_constant(
@@ -261,6 +272,7 @@ def record_constant(
     const_name: str,
     value_str: str,
     source_func: Optional[str] = None,
+    as_json: bool = False,
 ) -> None:
     """Record a constant discovered during lifting."""
     class_name = _resolve_class(class_name)
@@ -285,13 +297,23 @@ def record_constant(
     with atomic_update_state(class_name) as state:
         state.setdefault("constants", {})[const_name] = entry
 
-    print(f"Recorded constant: #define {const_name} {value}")
+    if as_json:
+        emit_json({
+            "class_name": class_name,
+            "recorded": True,
+            "constant": const_name,
+            "value": value,
+            "discovered_in": source_func,
+        })
+    else:
+        print(f"Recorded constant: #define {const_name} {value}")
 
 
 def record_naming(
     class_name: Optional[str],
     ida_name: str,
     clean_name: str,
+    as_json: bool = False,
 ) -> None:
     """Record a naming mapping (IDA name -> clean lifted name)."""
     class_name = _resolve_class(class_name)
@@ -301,7 +323,15 @@ def record_naming(
     with atomic_update_state(class_name) as state:
         state.setdefault("naming_map", {})[ida_name] = clean_name
 
-    print(f"Recorded naming: {ida_name} -> {clean_name}")
+    if as_json:
+        emit_json({
+            "class_name": class_name,
+            "recorded": True,
+            "ida_name": ida_name,
+            "clean_name": clean_name,
+        })
+    else:
+        print(f"Recorded naming: {ida_name} -> {clean_name}")
 
 
 def mark_lifted(class_name: Optional[str], func_identifier: str, as_json: bool = False) -> None:
@@ -344,6 +374,7 @@ def record_signature(
     class_name: Optional[str],
     func_identifier: str,
     signature: str,
+    as_json: bool = False,
 ) -> None:
     """Record the clean lifted signature for a function."""
     class_name = _resolve_class(class_name)
@@ -356,6 +387,8 @@ def record_signature(
             emit_error(f"No state found for '{class_name}'.", ErrorCode.NOT_FOUND)
 
         matched = False
+        matched_name = func_identifier
+        matched_id = None
         for fid_str, fdata in functions.items():
             fname = fdata.get("function_name", "")
             if (fname == func_identifier or
@@ -363,12 +396,23 @@ def record_signature(
                     func_identifier in fname):
                 fdata["clean_signature"] = signature
                 matched = True
-                print(f"Recorded signature for {fname}: {signature}")
+                matched_name = fname or func_identifier
+                matched_id = fid_str
                 break
 
         if not matched:
-            print(f"Warning: Function '{func_identifier}' not found in state.",
-                  file=sys.stderr)
+            log_warning(f"Function '{func_identifier}' not found in state.", ErrorCode.NOT_FOUND)
+
+    if as_json:
+        emit_json({
+            "class_name": class_name,
+            "recorded": matched,
+            "function_name": matched_name,
+            "function_id": matched_id,
+            "signature": signature,
+        })
+    elif matched:
+        print(f"Recorded signature for {matched_name}: {signature}")
 
 
 def init_state(class_name: str, as_json: bool = False) -> None:
@@ -397,15 +441,25 @@ def init_state(class_name: str, as_json: bool = False) -> None:
         print(f"Initialized empty state for '{class_name}' at {state_path}")
 
 
-def reset_state(class_name: str) -> None:
+def reset_state(class_name: str, as_json: bool = False) -> None:
     """Delete existing state and start fresh."""
     state_path = get_state_file_path(class_name)
-    if state_path.exists():
+    existed = state_path.exists()
+    if existed:
         state_path.unlink()
-        print(f"Deleted state for '{class_name}'")
+        if not as_json:
+            print(f"Deleted state for '{class_name}'")
     state = create_initial_state(class_name, "", "", [], [])
     save_state(class_name, state)
-    print(f"Initialized fresh state for '{class_name}' at {state_path}")
+    if as_json:
+        emit_json({
+            "class_name": class_name,
+            "reset": True,
+            "deleted_previous": existed,
+            "path": str(state_path),
+        })
+    else:
+        print(f"Initialized fresh state for '{class_name}' at {state_path}")
 
 
 def list_states(as_json: bool = False) -> None:
@@ -511,7 +565,7 @@ def main() -> None:
     parser.add_argument("--asm-verified", action="store_true",
                        help="Mark field as assembly-verified (for --record-field)")
     parser.add_argument("--json", action="store_true",
-                       help="JSON output (works with --dump, --list, --mark-lifted)")
+                       help="Output as JSON")
     args = safe_parse_args(parser)
 
     # Force JSON output when workspace mode is active so bootstrap captures
@@ -525,7 +579,7 @@ def main() -> None:
         elif args.init_class:
             init_state(args.init_class, as_json=force_json)
         elif args.reset_class:
-            reset_state(args.reset_class)
+            reset_state(args.reset_class, as_json=force_json)
         elif args.dump:
             dump_state(args.class_name, as_json=force_json)
         elif args.record_field:
@@ -538,23 +592,26 @@ def main() -> None:
                 c_type=c_type,
                 source_func=args.source_func,
                 asm_verified=args.asm_verified,
+                as_json=force_json,
             )
         elif args.record_constant:
             const_name, value = args.record_constant
-            record_constant(args.class_name, const_name, value, args.source_func)
+            record_constant(args.class_name, const_name, value, args.source_func, as_json=force_json)
         elif args.record_naming:
             ida_name, clean_name = args.record_naming
-            record_naming(args.class_name, ida_name, clean_name)
+            record_naming(args.class_name, ida_name, clean_name, as_json=force_json)
         elif args.mark_lifted:
             mark_lifted(args.class_name, args.mark_lifted, as_json=force_json)
         elif args.record_signature:
             func, sig = args.record_signature
-            record_signature(args.class_name, func, sig)
+            record_signature(args.class_name, func, sig, as_json=force_json)
         else:
-            # Default: dump state if it exists, otherwise show help
+            # Default: dump state if it exists, otherwise show help / structured error
             active = _find_active_class()
             if active:
                 dump_state(active, as_json=force_json)
+            elif force_json:
+                emit_error("No active state found. Specify an operation or run --init first.", ErrorCode.NOT_FOUND)
             else:
                 parser.print_help()
     except Exception as e:

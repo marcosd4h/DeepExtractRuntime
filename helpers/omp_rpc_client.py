@@ -47,6 +47,7 @@ import json
 import math
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -1083,11 +1084,32 @@ _HOST_TOOL_INDEX = {t["name"]: t for t in _HOST_TOOL_DEFS}
 _GLOBAL_TOOL_RESULT_CAP = 256 * 1024
 
 
-def resolve_module_db(runtime_dir, module, workspace_root=None):
-    """Map a logical module name to its analysis DB path via find_module_db."""
-    script = (Path(runtime_dir) / "skills" / "decompiled-code-extractor"
-              / "scripts" / "find_module_db.py")
-    cmd = [sys.executable, str(script), "--module", module, "--json"]
+_DB_HASH_SUFFIX_RE = re.compile(r"_[0-9a-fA-F]{10,16}$")
+
+
+def _normalize_module_stem(name):
+    """Normalize a module filename or directory stem (e.g. 'avrt.dll' / 'avrt_dll' -> 'avrt_dll')."""
+    return name.strip().lower().replace(".", "_")
+
+
+def _db_filename_to_stem(filename):
+    """Strip .db and trailing extraction hash suffix from an analysis DB filename."""
+    stem = Path(filename).stem
+    return _DB_HASH_SUFFIX_RE.sub("", stem).lower()
+
+
+def _dir_stem_to_filename(name):
+    """Convert an extracted dir stem like 'avrt_dll' to 'avrt.dll' when unambiguous."""
+    if "." not in name and "_" in name:
+        idx = name.rfind("_")
+        if idx > 0:
+            return f"{name[:idx]}.{name[idx + 1:]}"
+    return None
+
+
+def _query_find_module_db(script, query_name, workspace_root=None):
+    """Invoke find_module_db.py for *query_name* and return parsed JSON dict."""
+    cmd = [sys.executable, str(script), "--module", query_name, "--json"]
     if workspace_root:
         cmd.extend(["--workspace-root", str(workspace_root)])
     try:
@@ -1100,49 +1122,88 @@ def resolve_module_db(runtime_dir, module, workspace_root=None):
             timeout=60.0,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise RpcError(f"Module DB resolution failed for {module!r}: {exc}")
+        raise RpcError(f"Module DB resolution failed for {query_name!r}: {exc}")
     if proc.returncode != 0:
-        raise RpcError(f"Module DB resolution failed for {module!r}: "
+        raise RpcError(f"Module DB resolution failed for {query_name!r}: "
                        f"{proc.stderr.strip()[-500:]}")
     try:
-        data = json.loads(proc.stdout)
+        return json.loads(proc.stdout)
     except json.JSONDecodeError as exc:
-        raise RpcError(f"Module DB resolution unparsable for {module!r}: {exc}")
-    candidates = []
-    if isinstance(data, dict):
-        if data.get("status") not in (None, "ok"):
-            raise RpcError(f"Module DB lookup failed for {module!r}: "
-                           f"status={data.get('status')}")
-        modules = data.get("modules")
-        exact = None
-        fuzzy_names = []
-        if isinstance(modules, list):
-            for entry in modules:
-                if not isinstance(entry, dict):
-                    continue
-                name = str(entry.get("file_name") or "")
-                rel = str(entry.get("analysis_db_path") or "")
-                if name.lower() == module.lower():
-                    exact = rel
-                    break
-                if module.lower() in name.lower() and rel:
-                    fuzzy_names.append(name)
-            if exact:
-                candidates.append(exact)
-            elif fuzzy_names:
-                # Never silently resolve a fuzzy hit to the wrong binary.
-                raise RpcError(
-                    f"No exact DB match for module {module!r}; closest: "
-                    f"{fuzzy_names[:5]}")
-        if not candidates:
-            for key in ("db_path", "path", "db"):
-                if data.get(key):
-                    candidates.append(str(data[key]))
-            for value in data.values():
-                if isinstance(value, str) and value.endswith(".db"):
-                    candidates.append(value)
+        raise RpcError(f"Module DB resolution unparsable for {query_name!r}: {exc}")
+
+
+def resolve_module_db(runtime_dir, module, workspace_root=None):
+    """Map a logical module name (e.g. 'avrt.dll' or 'avrt_dll') to its analysis DB path."""
+    script = (Path(runtime_dir) / "skills" / "decompiled-code-extractor"
+              / "scripts" / "find_module_db.py")
+    data = _query_find_module_db(script, module, workspace_root=workspace_root)
+    mod_lower = module.lower()
+    mod_norm = _normalize_module_stem(module)
+
+    def _extract_candidates(payload, query_lower, query_norm):
+        cands = []
+        fuzzy = []
+        if isinstance(payload, dict):
+            if payload.get("status") not in (None, "ok"):
+                raise RpcError(f"Module DB lookup failed for {module!r}: "
+                               f"status={payload.get('status')}")
+            modules = payload.get("modules")
+            exact = None
+            if isinstance(modules, list):
+                for entry in modules:
+                    if not isinstance(entry, dict):
+                        continue
+                    name = str(entry.get("file_name") or "")
+                    rel = str(entry.get("analysis_db_path") or "")
+                    if not rel:
+                        continue
+                    if (
+                        name.lower() == query_lower
+                        or _normalize_module_stem(name) == query_norm
+                    ):
+                        exact = rel
+                        break
+                    if query_lower in name.lower():
+                        fuzzy.append(name)
+                if exact:
+                    cands.append(exact)
+                elif fuzzy:
+                    # Never silently resolve a fuzzy hit to the wrong binary.
+                    raise RpcError(
+                        f"No exact DB match for module {module!r}; closest: "
+                        f"{fuzzy[:5]}")
+            if not cands:
+                for key in ("db_path", "path", "db"):
+                    if payload.get(key):
+                        cands.append(str(payload[key]))
+                for value in payload.values():
+                    if isinstance(value, str) and value.endswith(".db"):
+                        cands.append(value)
+        return cands
+
+    candidates = _extract_candidates(data, mod_lower, mod_norm)
+
+    # Support extracted directory stems (e.g. 'avrt_dll' -> 'avrt.dll') when
+    # find_module_db.py returned no hits for the raw stem.
+    if not candidates:
+        alt_name = _dir_stem_to_filename(module)
+        if alt_name and alt_name.lower() != mod_lower:
+            alt_data = _query_find_module_db(script, alt_name, workspace_root=workspace_root)
+            candidates = _extract_candidates(alt_data, alt_name.lower(), mod_norm)
+
     ws_root = Path(workspace_root) if workspace_root else Path(runtime_dir).parent
     dbs_dir = ws_root / "extracted_dbs"
+
+    # Final exact-stem fallback directly against extracted_dbs/ (covers multi-dot
+    # module stems such as 'windows_ui_fileexplorer_dll' -> Windows.UI.FileExplorer.dll).
+    if not candidates and dbs_dir.is_dir():
+        for entry in sorted(dbs_dir.glob("*.db")):
+            if not entry.is_file() or entry.name.lower() == "analyzed_files.db":
+                continue
+            if _db_filename_to_stem(entry.name) == mod_norm:
+                candidates.append(str(entry))
+                break
+
     for candidate in candidates:
         path = Path(candidate)
         if path.is_absolute():

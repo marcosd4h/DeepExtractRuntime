@@ -46,6 +46,49 @@ def with_flag(args: list[str], flag: str, enabled: bool) -> list[str]:
     return list(args) + [flag]
 
 
+_RANKED_KEYS = ("ranked", "entrypoints", "top_entrypoints", "ranked_entrypoints")
+
+
+def _extract_names_from_ranked(payload: Any) -> tuple[bool, list[str]]:
+    """Extract function names from a ranked-entrypoints payload.
+
+    Returns ``(matched_schema, names)`` where ``matched_schema`` is ``True``
+    only when *payload* actually contains ranked-entry-point data (a list or a
+    dict with one of ``_RANKED_KEYS``).  Workspace summary envelopes such as
+    ``{"step_name": "rank_entrypoints", "status": "ok", ...}`` return
+    ``(False, [])`` so callers know to load ``results.json`` from workspace.
+    """
+    if isinstance(payload, dict) and payload.get("output_type") == "json" and "stdout" in payload:
+        payload = payload.get("stdout")
+
+    names: list[str] = []
+    if isinstance(payload, list):
+        for entry in payload:
+            if isinstance(entry, dict):
+                name = entry.get("function_name", entry.get("name", ""))
+                if name:
+                    names.append(name)
+        return True, names
+
+    if isinstance(payload, dict):
+        matched_key = False
+        for key in _RANKED_KEYS:
+            if key in payload:
+                entries = payload.get(key)
+                if isinstance(entries, list):
+                    matched_key = True
+                    for entry in entries:
+                        if isinstance(entry, dict):
+                            name = entry.get("function_name", entry.get("name", ""))
+                            if name:
+                                names.append(name)
+                    if names:
+                        break
+        return matched_key, names
+
+    return False, []
+
+
 def extract_top_entrypoints(
     results: dict,
     workspace_dir: str,
@@ -58,8 +101,11 @@ def extract_top_entrypoints(
 
     Resolves ranked data from:
     - results[step_name] when it is a dict with "json_data" (run_skill_script envelope)
+      carrying actual ranked entries
     - results[step_name] when it is the raw ranked list/dict
-    - workspace storage via read_results(workspace_dir, step_name)
+    - workspace storage via read_results(workspace_dir, step_name) whenever
+      in-memory results are missing or contain only a compact workspace summary
+      envelope (e.g. ``{"step_name": ..., "status": "ok", "results_path": ...}``)
 
     Parameters
     ----------
@@ -89,36 +135,22 @@ def extract_top_entrypoints(
             ranked = step_result.get("json_data")
         elif "json_data" not in step_result:
             ranked = step_result
+    elif isinstance(step_result, list):
+        ranked = step_result
 
-    if ranked is None:
+    matched_schema, names = _extract_names_from_ranked(ranked)
+
+    if not matched_schema and workspace_dir:
         loaded = loader(workspace_dir, step_name)
         if isinstance(loaded, dict):
             output_type = loaded.get("output_type")
             if output_type == "json":
-                ranked = loaded.get("stdout")
+                ws_payload = loaded.get("stdout")
             else:
-                ranked = loaded.get("stdout_text", loaded)
+                ws_payload = loaded.get("stdout_text", loaded)
         else:
-            ranked = loaded
-
-    names: list[str] = []
-    if isinstance(ranked, list):
-        for entry in ranked:
-            if isinstance(entry, dict):
-                name = entry.get("function_name", entry.get("name", ""))
-                if name:
-                    names.append(name)
-    elif isinstance(ranked, dict):
-        for key in ("ranked", "entrypoints", "top_entrypoints", "ranked_entrypoints"):
-            entries = ranked.get(key, [])
-            if isinstance(entries, list):
-                for entry in entries:
-                    if isinstance(entry, dict):
-                        name = entry.get("function_name", entry.get("name", ""))
-                        if name:
-                            names.append(name)
-                if names:
-                    break
+            ws_payload = loaded
+        _, names = _extract_names_from_ranked(ws_payload)
 
     if top_n is not None:
         return names[:top_n]

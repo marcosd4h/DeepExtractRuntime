@@ -41,7 +41,7 @@ Before running the multi-skill audit pipeline:
 
 - **Function ID over name**: Step 1 returns a `function_id`. Use `--id <function_id>` in all subsequent script invocations -- it is unambiguous and avoids name-resolution edge cases.
 - **JSON mode**: All skill scripts support `--json` for machine-readable output. Always pass `--json` when parsing script output programmatically.
-- **Parallelism**: See the inline `>` note after Step 3g+3h for execution batches. Steps 2, 3, 3b, 3c, 3d, 4, and 4b (if `--diagram`) all run in the first parallel batch. Step 4c runs in Batch B (needs callchain results).
+- **Parallelism**: See the inline `>` note after Step 3h+3i for execution batches. Steps 2, 3, 3b, 3c, 4, and 4b (if `--diagram`) all run in the first parallel batch. Step 4c runs in Batch B (needs callchain results).
 - **Subagent descriptions**: When delegating to subagents, use descriptions that name the audit step and target function -- e.g. "Build security dossier for RAiLaunchAdminProcess", "Trace call chain from RAiLaunchAdminProcess". Never use generic descriptions like "Raw JSON content retrieval" or "File read".
 
 ## Steps
@@ -261,7 +261,7 @@ python .claude/skills/decompiled-code-extractor/scripts/extract_function_data.py
 
 During Step 6 synthesis, read all `extract_deep_*` payloads and reference them by callee name. Prefix findings: *"(Source: deep callee `AiLaunchProcess`, manual review)"*.
 
-> **Batch A: Run steps 2 + 3 + 3b + 3c + 3d + 4 + 4b (if `--diagram`) in parallel** -- they all depend only on Step 1 (`db_path` + `function_id`). **Batch B (after Batch A):** Run `select_audit_callees.py` (needs dossier + attack_surface results), then extract all returned callees in parallel alongside 3f and 4c (needs callchain results). Step 3f depends on step 2 (needs `is_rpc_handler`).
+> **Batch A: Run steps 2 + 3 + 3b + 3c + 4 + 4b (if `--diagram`) in parallel** -- they all depend only on Step 1 (`db_path` + `function_id`). **Batch B (after Batch A):** Run `select_audit_callees.py` (needs dossier + attack_surface results), then extract all returned callees in parallel alongside 3f, 3g (needs `is_rpc_handler` from step 2), and 4c (needs callchain results).
 
 ### 4. Trace call chain
 
@@ -298,7 +298,7 @@ Runs in Batch B (needs callchain results to know which callees are external). In
 
 ### 6. Synthesize audit report
 
-Read the workspace results from all steps (2, 3, 3b, 3c, 3d + depth-2/3/4 extractions if run, 3f, `extract_deep_*` if run, 4, 4b if `--diagram`, 4c) and combine all findings into a structured report.
+Read the workspace results from all steps (2, 3, 3b, 3c, 3f + depth-2/3/4 extractions if run, 3g if RPC, `extract_deep_*` if run, 4, 4b if `--diagram`, 4c) and combine all findings into a structured report.
 
 **IMPORTANT -- workspace results.json envelope structure**: Every `results.json` file written by the workspace bootstrap has this shape:
 ```json
@@ -460,7 +460,7 @@ The Risk Assessment section must be data-driven, not improvised. Score each dime
 
 **Dimension 1 -- Attack Surface Exposure**
 
-Data sources: dossier `reachability` + `data_exposure` + step 3b `attack_surface` + step 3d `module_profile`.
+Data sources: dossier `reachability` + `data_exposure` + step 3b `attack_surface` + step 3c `module_profile`.
 
 Inputs:
 - `reachability.is_exported`, `reachability.externally_reachable`
@@ -468,7 +468,7 @@ Inputs:
 - `data_exposure.receives_external_data`
 - From step 3b: `entry_type` (COM_METHOD / RPC_HANDLER / NAMED_PIPE_HANDLER / IPC_DISPATCHER / WINRT_METHOD / EXPORT_DLL / etc.), `param_surface` (structured metadata), `tainted_args`
 - From dossier: `reachability.ipc_context` fields (`is_rpc_handler`, `is_com_method`, `is_winrt_method`, `reachable_from_rpc/com/winrt`). This field may be absent in cached results -- use `--no-cache` if missing, or fall back to name-pattern heuristics.
-- From step 3d: `module_profile.api_profile.import_surface` flags (`rpc_present`, `com_present`, `winrt_present`, `named_pipes_present`)
+- From step 3c: `module_profile.api_profile.import_surface` flags (`rpc_present`, `com_present`, `winrt_present`, `named_pipes_present`)
 - Fallback if step 3b returns no entry point: name-pattern heuristics (`RA` = RPC Async, `s_` = RPC stub, `::Invoke` = COM vtable)
 
 Scoring:
@@ -515,7 +515,7 @@ Scoring:
 
 #### Mandatory Concern Checklist
 
-Every audit must evaluate these eight concern categories against the function's data. For each, state APPLIES (with severity and evidence) or DOES NOT APPLY (with brief reason). This ensures consistent baseline coverage across runs. Additional findings beyond this list are encouraged but must follow the same severity rules.
+Every audit must evaluate these seven concern categories against the function's data. For each, state APPLIES (with severity and evidence) or DOES NOT APPLY (with brief reason). This ensures consistent baseline coverage across runs. Additional findings beyond this list are encouraged but must follow the same severity rules.
 
 | ID | Concern | What to Check |
 |----|---------|---------------|

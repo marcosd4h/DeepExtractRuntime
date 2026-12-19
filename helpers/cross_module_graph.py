@@ -24,16 +24,19 @@ Usage::
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import sqlite3
 import threading
 from collections import OrderedDict, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Optional
 
 from .analyzed_files_db import AnalyzedFilesDB, open_analyzed_files_db
+from .cache import cache_result, get_cached
 from .callgraph import CallGraph
 from .config import get_config_value
 from .db_paths import (
@@ -537,6 +540,262 @@ class ModuleResolver:
         return results
 
 
+_CROSS_DEPS_CACHE_OP = "cross_module_deps"
+_CROSS_DEPS_CACHE_VER = 1
+
+
+def _load_call_graph_fast(
+    db_path: str,
+    file_name: str = "",
+    *,
+    no_cache: bool = False,
+) -> CallGraph:
+    """Load a per-module CallGraph using cache or a 4-column SQLite projection.
+
+    Avoids ``SELECT * FROM functions`` (which reads megabytes of decompiled C++
+    and assembly blobs per DB) by projecting only ``function_id``,
+    ``function_name``, ``simple_outbound_xrefs``, and ``simple_inbound_xrefs``.
+    """
+    from .individual_analysis_db import open_individual_analysis_db, parse_json_safe
+
+    if not no_cache:
+        cached = get_cached(db_path, "call_graph")
+        if cached is not None:
+            try:
+                return CallGraph._from_cached(cached)
+            except (TypeError, ValueError, KeyError):
+                pass
+
+    with open_individual_analysis_db(db_path) as db:
+        db._ensure_open()
+        conn = db._conn
+        assert conn is not None
+        mod_name = file_name
+        if not mod_name:
+            fi = db.get_file_info()
+            if fi and fi.file_name:
+                mod_name = fi.file_name
+        rows = conn.execute(
+            "SELECT function_id, function_name, simple_outbound_xrefs, simple_inbound_xrefs "
+            "FROM functions ORDER BY function_id"
+        ).fetchall()
+        slim = [
+            {
+                "function_id": r["function_id"],
+                "function_name": r["function_name"],
+                "simple_outbound_xrefs": r["simple_outbound_xrefs"],
+                "simple_inbound_xrefs": r["simple_inbound_xrefs"],
+            }
+            for r in rows
+        ]
+
+    graph = CallGraph.from_functions(slim, parse_json_safe)
+    graph.module_name = mod_name
+    if not no_cache:
+        try:
+            cache_result(db_path, "call_graph", graph._to_cacheable())
+        except OSError:
+            pass
+    return graph
+
+
+def _scan_module_external_deps(
+    file_name: str,
+    db_path: str,
+    known_modules: set[str],
+) -> tuple[str, set[str]]:
+    """Lightweight per-module dependency scan (Schema v4 ``function_xrefs`` fast path)."""
+    from .individual_analysis_db import open_individual_analysis_db, parse_json_safe
+
+    mod_key = file_name.lower()
+    deps: set[str] = set()
+    with open_individual_analysis_db(db_path) as db:
+        db._ensure_open()
+        conn = db._conn
+        assert conn is not None
+        # Validate functions table exists (catches corrupt DBs deterministically)
+        conn.execute("SELECT 1 FROM functions LIMIT 1").fetchone()
+        has_fxrefs = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='function_xrefs'"
+        ).fetchone() is not None
+        if has_fxrefs:
+            rows = conn.execute(
+                "SELECT DISTINCT LOWER(target_module) "
+                "FROM function_xrefs "
+                "WHERE target_id IS NULL "
+                "  AND direction = 'outbound' "
+                "  AND function_type NOT IN (4, 8) "
+                "  AND target_module IS NOT NULL "
+                "  AND target_module != ''"
+            ).fetchall()
+            for (target_mod_l,) in rows:
+                if (
+                    target_mod_l
+                    and target_mod_l not in ("data", "vtable")
+                    and target_mod_l != mod_key
+                    and target_mod_l in known_modules
+                ):
+                    deps.add(target_mod_l)
+        else:
+            for row in db.get_outbound_xrefs_only():
+                outbound = parse_json_safe(row["simple_outbound_xrefs"])
+                if not outbound:
+                    continue
+                for xref in outbound:
+                    if not isinstance(xref, dict):
+                        continue
+                    if xref.get("function_id") is not None:
+                        continue
+                    if xref.get("function_type", 0) in (4, 8):
+                        continue
+                    mod = (xref.get("module_name") or "").lower()
+                    if mod and mod not in ("data", "vtable") and mod != mod_key and mod in known_modules:
+                        deps.add(mod)
+    return mod_key, deps
+
+
+def _compute_targets_fingerprint(targets: list[tuple[str, str]]) -> str:
+    items = []
+    for file_name, db_path in sorted(targets, key=lambda t: t[0].lower()):
+        try:
+            mtime_ns = Path(db_path).stat().st_mtime_ns
+        except OSError:
+            mtime_ns = None
+        items.append([file_name, db_path, mtime_ns])
+    payload = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+class _LazyGraphDict(dict):
+    """Dict subclass that loads per-module :class:`CallGraph` instances on demand.
+
+    Preserves full ``dict`` compatibility (``isinstance(..., dict)``, ``in``,
+    ``len``, ``keys()``, ``get()``, ``[key]``, ``items()``, ``values()``) while
+    avoiding eager deserialization of hundreds of multi-MB per-module call
+    graphs when callers only query a subset of modules.
+    """
+
+    def __init__(
+        self,
+        pending: dict[str, tuple[str, str]],
+        *,
+        no_cache: bool = False,
+    ) -> None:
+        super().__init__()
+        self._pending: dict[str, tuple[str, str]] = dict(pending)
+        self._no_cache = no_cache
+        self._lock = threading.RLock()
+
+    def _load_one(self, key: str) -> CallGraph:
+        with self._lock:
+            if super().__contains__(key):
+                return super().__getitem__(key)
+            entry = self._pending.get(key)
+            if entry is None:
+                raise KeyError(key)
+            file_name, db_path = entry
+            graph = _load_call_graph_fast(
+                db_path, file_name, no_cache=self._no_cache,
+            )
+            super().__setitem__(key, graph)
+            self._pending.pop(key, None)
+            return graph
+
+    def materialize_all(self) -> None:
+        with self._lock:
+            pending_items = list(self._pending.items())
+        if not pending_items:
+            return
+        max_workers = max(8, int(get_config_value("triage.max_workers", 4)))
+        if len(pending_items) <= 1:
+            for key, (file_name, db_path) in pending_items:
+                try:
+                    graph = _load_call_graph_fast(db_path, file_name, no_cache=self._no_cache)
+                    with self._lock:
+                        if key in self._pending:
+                            super().__setitem__(key, graph)
+                            self._pending.pop(key, None)
+                except (OSError, RuntimeError, sqlite3.Error) as exc:
+                    log_warning(f"Failed to load call graph for {file_name}: {exc}", "DB_ERROR")
+                    with self._lock:
+                        self._pending.pop(key, None)
+            return
+
+        def _worker(item: tuple[str, tuple[str, str]]):
+            k, (fn, dp) = item
+            return k, fn, _load_call_graph_fast(dp, fn, no_cache=self._no_cache)
+
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(pending_items))) as pool:
+            futures = {pool.submit(_worker, item): item for item in pending_items}
+            for fut in as_completed(futures):
+                k, (fn, _dp) = futures[fut]
+                try:
+                    key, _file_name, graph = fut.result()
+                    with self._lock:
+                        if key in self._pending:
+                            super().__setitem__(key, graph)
+                            self._pending.pop(key, None)
+                except (OSError, RuntimeError, sqlite3.Error) as exc:
+                    log_warning(f"Failed to load call graph for {fn}: {exc}", "DB_ERROR")
+                    with self._lock:
+                        self._pending.pop(k, None)
+
+    def __contains__(self, key: object) -> bool:
+        return super().__contains__(key) or key in self._pending
+
+    def __len__(self) -> int:
+        return super().__len__() + len(self._pending)
+
+    def __iter__(self):
+        return iter(list(super().keys()) + list(self._pending.keys()))
+
+    def keys(self):  # type: ignore[override]
+        return set(super().keys()) | set(self._pending.keys())
+
+    def __getitem__(self, key: str) -> CallGraph:
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        return self._load_one(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        if super().__contains__(key):
+            return super().__getitem__(key)
+        if key not in self._pending:
+            return default
+        try:
+            return self._load_one(key)
+        except (KeyError, OSError, RuntimeError, sqlite3.Error) as exc:
+            entry = self._pending.pop(key, None)
+            fname = entry[0] if entry else key
+            log_warning(f"Failed to load call graph for {fname}: {exc}", "DB_ERROR")
+            return default
+
+    def __setitem__(self, key: str, value: CallGraph) -> None:
+        with self._lock:
+            self._pending.pop(key, None)
+            super().__setitem__(key, value)
+
+    def __delitem__(self, key: str) -> None:
+        with self._lock:
+            if key in self._pending:
+                del self._pending[key]
+                return
+            super().__delitem__(key)
+
+    def items(self):  # type: ignore[override]
+        self.materialize_all()
+        return super().items()
+
+    def values(self):  # type: ignore[override]
+        self.materialize_all()
+        return super().values()
+
+    def clear(self) -> None:
+        with self._lock:
+            self._pending.clear()
+            super().clear()
+
+
 # ===================================================================
 # CrossModuleGraph
 # ===================================================================
@@ -570,11 +829,60 @@ class CrossModuleGraph:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
+    @staticmethod
+    def _prioritize_targets(
+        available: list[tuple[str, str]],
+        priority_modules: list[str],
+        max_scan: int,
+        workspace_root: Optional[Path] = None,
+    ) -> list[tuple[str, str]]:
+        """Order *available* so *priority_modules* and their 1-hop imports fit under *max_scan*."""
+        prio_set = {m.lower() for m in priority_modules}
+        if workspace_root is not None:
+            from .module_discovery import dir_name_to_file_name, iter_module_dirs
+
+            extracted_dir = workspace_root / "extracted_code"
+            fi_map: dict[str, Path] = {}
+            try:
+                for mod in iter_module_dirs(extracted_dir, require_file_info=True):
+                    fi = mod.path / "file_info.json"
+                    fi_map[dir_name_to_file_name(mod.name).lower()] = fi
+                    fi_map[mod.name.lower()] = fi
+            except OSError:
+                fi_map = {}
+
+            for prio_key in list(prio_set):
+                jp = fi_map.get(prio_key)
+                if jp is not None and jp.is_file():
+                    try:
+                        with open(jp, "r", encoding="utf-8") as fh:
+                            data = json.load(fh)
+                        for mod_entry in data.get("imports") or []:
+                            if isinstance(mod_entry, dict):
+                                src = (
+                                    mod_entry.get("module_name")
+                                    or mod_entry.get("resolved_module")
+                                    or mod_entry.get("name", "")
+                                )
+                                if src:
+                                    prio_set.add(src.lower())
+                    except (OSError, json.JSONDecodeError, TypeError):
+                        pass
+
+        prioritized = [item for item in available if item[0].lower() in prio_set]
+        remainder = [item for item in available if item[0].lower() not in prio_set]
+        return (prioritized + remainder)[:max_scan]
+
     @classmethod
     def from_tracking_db(
         cls,
         tracking_db: Optional[str] = None,
         modules: Optional[list[str]] = None,
+        *,
+        max_modules: Optional[int] = None,
+        priority_modules: Optional[list[str]] = None,
+        no_cache: bool = False,
+        eager: bool = False,
     ) -> "CrossModuleGraph":
         """Build a cross-module graph from the tracking DB.
 
@@ -585,50 +893,160 @@ class CrossModuleGraph:
         modules:
             Optional list of module file names (e.g. ``["appinfo.dll"]``)
             to include.  ``None`` means all analyzed modules (subject
-            to ``scale.max_modules_cross_scan``; 0 = unlimited).
+            to ``max_modules`` / ``scale.max_modules_cross_graph``; 0 = unlimited).
+        max_modules:
+            Optional explicit module cap (0 = unlimited).
+        priority_modules:
+            Module names prioritized (along with their 1-hop imports) if a cap
+            is active.
+        no_cache:
+            If True, bypass persistent cache for module deps and per-module graphs.
+        eager:
+            If True, materialize all per-module ``CallGraph`` objects immediately
+            instead of loading them lazily on demand.
         """
         cm = cls()
         cm._resolver = ModuleResolver(tracking_db)
 
-        available = cm._resolver.list_modules()
+        available = sorted(cm._resolver.list_modules(), key=lambda t: t[0].lower())
+        resolved_tdb = tracking_db or resolve_tracking_db(_auto_workspace_root())
+        ws_root = (
+            workspace_root_from_tracking_db(Path(resolved_tdb))
+            if resolved_tdb
+            else _auto_workspace_root()
+        )
+
         targets = available
+        effective_cap = 0
         if modules:
             want = {m.lower() for m in modules}
             targets = [(fn, dp) for fn, dp in available if fn.lower() in want]
         else:
-            max_scan: int = get_config_value("scale.max_modules_cross_scan", 0)
-            if max_scan > 0 and len(targets) > max_scan:
+            if max_modules is not None:
+                effective_cap = max_modules
+            else:
+                effective_cap = get_config_value("scale.max_modules_cross_graph", 0)
+            if effective_cap > 0 and len(targets) > effective_cap:
                 log_warning(
                     f"CrossModuleGraph: {len(targets)} modules available but "
-                    f"limit is {max_scan}. Pass an explicit module list or "
-                    f"increase scale.max_modules_cross_scan. Loading first "
-                    f"{max_scan} modules only.",
+                    f"limit is {effective_cap}. Pass an explicit module list or "
+                    f"increase scale.max_modules_cross_graph. Loading "
+                    f"{effective_cap} modules only.",
                     "NO_DATA",
                 )
-                targets = targets[:max_scan]
+                if priority_modules:
+                    targets = cls._prioritize_targets(
+                        targets, priority_modules, effective_cap, ws_root,
+                    )
+                else:
+                    targets = targets[:effective_cap]
 
-        import sys
-        total = len(targets)
-        for i, (file_name, db_path) in enumerate(targets, 1):
-            if total >= 500 and i % 500 == 0:
-                print(
-                    f"  CrossModuleGraph: loaded {i}/{total} modules...",
-                    file=sys.stderr,
-                )
-            try:
-                graph = CallGraph.from_db(db_path)
-                key = file_name.lower()
-                cm._graphs[key] = graph
-            except (OSError, RuntimeError, sqlite3.Error) as exc:
-                log_warning(f"Failed to load call graph for {file_name}: {exc}", "DB_ERROR")
-                continue
+        known_keys = {fn.lower() for fn, _dp in targets}
+        fingerprint = _compute_targets_fingerprint(targets)
+        cache_params: Optional[dict[str, Any]] = None
+        if modules:
+            cache_params = {"modules": sorted(known_keys)}
+        elif effective_cap > 0:
+            cache_params = {
+                "max_modules": effective_cap,
+                "priority": sorted({m.lower() for m in (priority_modules or [])}),
+            }
 
-        cm._build_module_deps()
+        # Step 1: Load or compute lightweight module-level dependency map + validate DBs
+        valid_targets: dict[str, tuple[str, str]] = {}
+        loaded_from_cache = False
+        if not no_cache and resolved_tdb and targets:
+            cached = get_cached(
+                str(resolved_tdb), _CROSS_DEPS_CACHE_OP, params=cache_params,
+            )
+            if (
+                isinstance(cached, dict)
+                and cached.get("version") == _CROSS_DEPS_CACHE_VER
+                and cached.get("source_fingerprint") == fingerprint
+                and isinstance(cached.get("valid_modules"), list)
+                and isinstance(cached.get("module_deps"), dict)
+            ):
+                target_map = {fn.lower(): (fn, dp) for fn, dp in targets}
+                for mk in cached["valid_modules"]:
+                    if mk in target_map:
+                        valid_targets[mk] = target_map[mk]
+                for mk, dep_list in cached["module_deps"].items():
+                    if mk in valid_targets and isinstance(dep_list, list):
+                        cm._module_deps[mk] = {
+                            d for d in dep_list if d in valid_targets and d != mk
+                        }
+                loaded_from_cache = True
+
+        if not loaded_from_cache and targets:
+            max_workers = max(8, int(get_config_value("triage.max_workers", 4)))
+            had_errors = False
+            if len(targets) <= 1:
+                for fn, dp in targets:
+                    try:
+                        mk, deps = _scan_module_external_deps(fn, dp, known_keys)
+                        valid_targets[mk] = (fn, dp)
+                        if deps:
+                            cm._module_deps[mk] = deps
+                    except (OSError, RuntimeError, sqlite3.Error) as exc:
+                        had_errors = True
+                        log_warning(f"Failed to load call graph for {fn}: {exc}", "DB_ERROR")
+            else:
+                with ThreadPoolExecutor(max_workers=min(max_workers, len(targets))) as pool:
+                    futures = {
+                        pool.submit(_scan_module_external_deps, fn, dp, known_keys): (fn, dp)
+                        for fn, dp in targets
+                    }
+                    for fut in as_completed(futures):
+                        fn, dp = futures[fut]
+                        try:
+                            mk, deps = fut.result()
+                            valid_targets[mk] = (fn, dp)
+                            if deps:
+                                cm._module_deps[mk] = deps
+                        except (OSError, RuntimeError, sqlite3.Error) as exc:
+                            had_errors = True
+                            log_warning(f"Failed to load call graph for {fn}: {exc}", "DB_ERROR")
+
+            # Prune edges pointing to modules that failed to load
+            valid_key_set = set(valid_targets.keys())
+            for mk in list(cm._module_deps.keys()):
+                cm._module_deps[mk] &= valid_key_set
+                if not cm._module_deps[mk]:
+                    del cm._module_deps[mk]
+
+            # Persist clean dependency snapshot to cache (skip caching if any DB failed
+            # so warnings remain visible on corrupt DBs).
+            if not no_cache and not had_errors and resolved_tdb:
+                try:
+                    cache_result(
+                        str(resolved_tdb),
+                        _CROSS_DEPS_CACHE_OP,
+                        {
+                            "version": _CROSS_DEPS_CACHE_VER,
+                            "source_fingerprint": fingerprint,
+                            "valid_modules": sorted(valid_targets.keys()),
+                            "module_deps": {
+                                k: sorted(v) for k, v in cm._module_deps.items()
+                            },
+                        },
+                        params=cache_params,
+                    )
+                except OSError:
+                    pass
+
+        cm._graphs = _LazyGraphDict(valid_targets, no_cache=no_cache)
+        if eager:
+            cm._graphs.materialize_all()
         return cm
 
     def _build_module_deps(self) -> None:
-        """Scan external_calls in each module graph to build dependency map."""
-        for mod_key, graph in self._graphs.items():
+        """Scan external_calls in each loaded module graph to update dependency map."""
+        loaded_items = (
+            dict.items(self._graphs)
+            if isinstance(self._graphs, _LazyGraphDict)
+            else self._graphs.items()
+        )
+        for mod_key, graph in loaded_items:
             for _caller, ext_calls in graph.external_calls.items():
                 for _callee_name, target_module in ext_calls:
                     target_lower = target_module.lower()

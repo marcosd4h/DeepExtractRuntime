@@ -613,6 +613,6 @@ Based on actual usage across all existing skills:
 | Document | Description |
 |----------|-------------|
 | [registry.json](registry.json) | Machine-readable skill contracts (entry scripts, args, deps, caching) |
-| [Skill Authoring Guide](../../docs/skill_authoring_guide.md) | How to create new analysis skills |
-| [Architecture](../../docs/architecture.md) | Full system design and component inventory |
-| [Helper API Reference](../../docs/helper_api_reference.md) | Public API for all 35+ helper modules |
+| [Skill Authoring Guide](../docs/skill_authoring_guide.md) | How to create new analysis skills |
+| [Architecture](../docs/architecture.md) | Full system design and component inventory |
+| [Helper API Reference](../docs/helper_api_reference.md) | Public API for all 35+ helper modules |

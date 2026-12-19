@@ -8,15 +8,15 @@ Cursor session.
 
 Usage:
 
-- `/pipeline run config/pipelines/security-sweep.yaml` -- execute a pipeline
-- `/pipeline run config/pipelines/quick-triage.yaml --dry-run` -- preview without executing
-- `/pipeline run config/pipelines/full-analysis.yaml --modules appinfo.dll,consent.exe` -- override modules
-- `/pipeline validate config/pipelines/security-sweep.yaml` -- validate without executing
+- `/pipeline run .claude/config/pipelines/security-sweep.yaml` -- execute a pipeline
+- `/pipeline run .claude/config/pipelines/quick-triage.yaml --dry-run` -- preview without executing
+- `/pipeline run .claude/config/pipelines/full-analysis.yaml --modules appinfo.dll,consent.exe` -- override modules
+- `/pipeline validate .claude/config/pipelines/security-sweep.yaml` -- validate without executing
 - `/pipeline list-steps` -- show available pipeline steps
 
 For YAML schema details and example pipeline files, see
 [docs/pipeline_guide.md](../docs/pipeline_guide.md) and
-`config/pipelines/`.
+`.claude/config/pipelines/`.
 
 ## Execution Context
 
@@ -91,7 +91,7 @@ For `validate` and `list-steps`, present a compact informational summary.
 
 | Failure                                | Recovery                                                                |
 | -------------------------------------- | ----------------------------------------------------------------------- |
-| YAML file not found                    | Report the path and suggest checking `config/pipelines/`                |
+| YAML file not found                    | Report the path and suggest checking `.claude/config/pipelines/`        |
 | YAML parse error                       | Report the parse error returned by the CLI                              |
 | Unknown step name in YAML              | Report which step is unknown and list available steps                   |
 | No modules resolved                    | Report which modules were requested and that none matched available DBs |

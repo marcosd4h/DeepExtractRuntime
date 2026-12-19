@@ -203,10 +203,12 @@ class ImportExportIndex:
         tracking_db: Optional[str] = None,
         *,
         max_modules: Optional[int] = None,
+        priority_modules: Optional[list[str]] = None,
         no_cache: bool = False,
     ) -> None:
         self._tracking_db_path = tracking_db
         self._max_modules = max_modules
+        self._priority_modules: list[str] = list(priority_modules) if priority_modules else []
         self._no_cache = no_cache
         self._lock = threading.RLock()
         self._loaded = False
@@ -435,6 +437,7 @@ class ImportExportIndex:
             self._export_index[entry.name.lower()].append(entry)
             self._module_exports[entry.module.lower()].append(entry)
 
+        seen_mod_imports: dict[tuple[str, str], set[str]] = defaultdict(set)
         for d in raw_imports:
             if not isinstance(d, dict) or is_json_sentinel_dict(d):
                 continue
@@ -449,11 +452,12 @@ class ImportExportIndex:
             if not imp.function_name:
                 continue
             self._import_index[imp.function_name.lower()].append(imp)
-            mod_funcs = self._module_imports[imp.importing_module.lower()][
-                imp.source_module.lower()
-            ]
-            if imp.function_name not in mod_funcs:
-                mod_funcs.append(imp.function_name)
+            imp_mod_l = imp.importing_module.lower()
+            src_mod_l = imp.source_module.lower()
+            pair_key = (imp_mod_l, src_mod_l)
+            if imp.function_name not in seen_mod_imports[pair_key]:
+                seen_mod_imports[pair_key].add(imp.function_name)
+                self._module_imports[imp_mod_l][src_mod_l].append(imp.function_name)
 
         return True
 
@@ -476,9 +480,10 @@ class ImportExportIndex:
             _log.debug("No tracking DB found; index will be empty")
             return
 
-        max_modules = self._max_modules or get_config_value(
-            "scale.max_modules_cross_scan", 0
-        )
+        if self._max_modules is not None:
+            max_modules = self._max_modules
+        else:
+            max_modules = get_config_value("scale.max_modules_import_export", 0)
 
         try:
             with open_analyzed_files_db(db_path) as tracking:
@@ -488,20 +493,59 @@ class ImportExportIndex:
             log_warning(f"Cannot open tracking DB: {exc}", "DB_ERROR")
             return
 
+        json_map = self._build_json_map(workspace_root)
+
         if max_modules and max_modules > 0 and len(records) > max_modules:
+            total_available = len(records)
+            if self._priority_modules:
+                prio_set = {m.lower() for m in self._priority_modules}
+                for prio_key in list(prio_set):
+                    jp = json_map.get(prio_key)
+                    if jp is not None and jp.is_file():
+                        try:
+                            with open(jp, "r", encoding="utf-8") as fh:
+                                data = json.load(fh)
+                            for mod_entry in data.get("imports") or []:
+                                if isinstance(mod_entry, dict):
+                                    src = (
+                                        mod_entry.get("module_name")
+                                        or mod_entry.get("resolved_module")
+                                        or mod_entry.get("name", "")
+                                    )
+                                    if src:
+                                        prio_set.add(src.lower())
+                        except (OSError, json.JSONDecodeError, TypeError):
+                            pass
+                prioritized = [
+                    r for r in records if r.file_name and r.file_name.lower() in prio_set
+                ]
+                remainder = [
+                    r for r in records if not r.file_name or r.file_name.lower() not in prio_set
+                ]
+                records = (prioritized + remainder)[:max_modules]
+            else:
+                records = records[:max_modules]
             log_warning(
-                f"ImportExportIndex: {len(records)} modules exceed limit "
-                f"({max_modules}). Loading first {max_modules} only.",
+                f"ImportExportIndex: {total_available} modules exceed limit "
+                f"({max_modules}). Loading {len(records)} only.",
                 "NO_DATA",
             )
-            records = records[:max_modules]
 
-        json_map = self._build_json_map(workspace_root)
         work_items = self._build_work_items(records, workspace_root, json_map)
         self._source_fingerprint = self._compute_source_fingerprint(work_items)
 
+        cache_params: Optional[dict[str, Any]] = None
+        if max_modules and max_modules > 0:
+            cache_params = {"max_modules": max_modules}
+            if self._priority_modules:
+                cache_params["priority"] = sorted(
+                    {m.lower() for m in self._priority_modules}
+                )
+
         if not self._no_cache:
-            cached = get_cached(str(db_path), self._CACHE_OPERATION)
+            cached = get_cached(
+                str(db_path), self._CACHE_OPERATION, params=cache_params,
+            )
             if cached is not None and self._deserialize_index(
                 cached,
                 source_fingerprint=self._source_fingerprint,
@@ -510,7 +554,7 @@ class ImportExportIndex:
                 return
 
         total = len(work_items)
-        max_workers: int = get_config_value("triage.max_workers", 4)
+        max_workers: int = max(8, int(get_config_value("triage.max_workers", 4)))
 
         def _scan_one(
             item: tuple[str, str, Optional[Path]],
@@ -556,7 +600,10 @@ class ImportExportIndex:
         if not self._no_cache:
             try:
                 cache_result(
-                    str(db_path), self._CACHE_OPERATION, self._serialize_index(),
+                    str(db_path),
+                    self._CACHE_OPERATION,
+                    self._serialize_index(),
+                    params=cache_params,
                 )
             except OSError as exc:
                 _log.debug("Failed to write index cache: %s", exc)

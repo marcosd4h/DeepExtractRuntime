@@ -19,7 +19,7 @@ from pathlib import Path
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
-from _common import ComServer, emit_json, parse_context, require_com_index
+from _common import CONTEXT_CHOICES, ComServer, emit_json, normalize_context, parse_context, require_com_index
 from helpers.errors import safe_parse_args
 
 _IUnknown_TRIVIAL = frozenset({
@@ -69,7 +69,8 @@ def _score_server(srv: ComServer) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Find COM privilege escalation targets.")
-    parser.add_argument("--context", default="medium_il_privileged",
+    parser.add_argument("--context", type=normalize_context, choices=CONTEXT_CHOICES,
+                        default="medium_il_privileged",
                         help="Access context (default: medium_il_privileged)")
     parser.add_argument("--top", type=int, default=0, help="Show top N targets")
     parser.add_argument("--include-uac", action="store_true",

@@ -136,7 +136,7 @@ batch-fetch code for the scanner.
 
 ## Workflows
 
-### Workflow 1: "Trace taint across a module" (`/taint-scan`)
+### Workflow 1: "Trace taint across a module" (`/taint`)
 
 - [ ] Phase 0: Build threat model (`build_threat_model.py`)
 - [ ] Phase 1: Prepare taint-enriched callgraph context (`prepare_context.py --entry-points --with-code`)

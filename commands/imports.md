@@ -10,8 +10,8 @@ Usage:
 - `/imports --function CreateProcessW` -- find who exports and who imports a function
 - `/imports appinfo.dll --consumers` -- which modules depend on appinfo.dll's exports
 - `/imports appinfo.dll --diagram` -- Mermaid diagram of module dependencies
-- `/imports --forwarders appinfo.dll` -- resolve DLL forwarder chains
-- `/imports --forwarders --function NtCreateFile` -- trace a forwarder chain for a specific function
+- `/imports --forwarders appinfo.dll` -- resolve all DLL forwarder chains in a module
+- `/imports --forwarders kernel32.dll --function HeapAlloc` -- trace a forwarder chain for a specific function in a module
 
 ## IMPORTANT: Execution Model
 
@@ -64,12 +64,11 @@ python .claude/skills/import-export-resolver/scripts/module_deps.py --module <mo
 python .claude/skills/import-export-resolver/scripts/module_deps.py --module <module_name> --diagram --json
 ```
 
-**Forwarder resolution** (`--forwarders`): Trace DLL forwarder chains:
+**Forwarder resolution** (`--forwarders`): Trace DLL forwarder chains (`--module` is required alongside `--all` or `--function`):
 
 ```bash
-python .claude/skills/import-export-resolver/scripts/resolve_forwarders.py --module <module_name> --json
-python .claude/skills/import-export-resolver/scripts/resolve_forwarders.py --function <function_name> --json
-python .claude/skills/import-export-resolver/scripts/resolve_forwarders.py --all --json
+python .claude/skills/import-export-resolver/scripts/resolve_forwarders.py --module <module_name> --all --json
+python .claude/skills/import-export-resolver/scripts/resolve_forwarders.py --module <module_name> --function <function_name> --json
 ```
 
 ### 3. Present results
@@ -99,7 +98,7 @@ Present the analysis in chat. Include Mermaid diagrams inline when requested. No
 - `/callgraph <module>` -- internal call graph topology
 - `/audit <module> <export>` -- security audit on an export (includes cross-module resolution)
 - `/compare-modules <moduleA> <moduleB>` -- cross-module comparison
-- `/data-flow-cross forward <module> <function>` -- trace data flow across module boundaries
+- `/taint <module> <function>` -- trace attacker-controlled data across module boundaries
 
 ## Error Handling
 

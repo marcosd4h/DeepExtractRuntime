@@ -111,7 +111,7 @@ MUST_READ, KNOWN_API, TELEMETRY, or LIBRARY, grouped by depth level.
 python .claude/skills/ai-logic-scanner/scripts/prepare_context.py <db_path> \
     --function "NetrShareGetInfo" --depth 3 --with-code --json
 python .claude/skills/ai-logic-scanner/scripts/prepare_context.py <db_path> \
-    --entry-points --depth 5 --with-code --json \
+    --entry-points --depth 5 --with-code --threat-model <run_dir>/threat_model/results.json --json \
     --workspace-dir <run_dir> --workspace-step context
 ```
 

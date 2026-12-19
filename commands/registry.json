@@ -5,7 +5,7 @@
     "triage": {
       "purpose": "Full module triage: identity, classification, attack surface, recommendations; optional quick security scan",
       "file": "triage.md",
-      "skills_used": ["decompiled-code-extractor", "generate-re-report", "classify-functions", "callgraph-tracer", "map-attack-surface"],
+      "skills_used": ["decompiled-code-extractor", "function-index", "generate-re-report", "classify-functions", "callgraph-tracer", "map-attack-surface", "ai-taint-scanner"],
       "agents_used": ["triage-coordinator"],
       "parameters": "<module> [--with-security]",
       "grind_loop": false,
@@ -14,8 +14,8 @@
     "audit": {
       "purpose": "Security audit a specific function: dossier, verification, call chain, risk assessment",
       "file": "audit.md",
-      "skills_used": ["decompiled-code-extractor", "security-dossier", "map-attack-surface", "callgraph-tracer", "classify-functions", "import-export-resolver"],
-      "agents_used": ["re-analyst", "security-auditor"],
+      "skills_used": ["decompiled-code-extractor", "function-index", "security-dossier", "map-attack-surface", "callgraph-tracer", "import-export-resolver", "rpc-interface-analysis"],
+      "agents_used": [],
       "parameters": "[module] <function> [--diagram]",
       "grind_loop": false,
       "workspace_protocol": true
@@ -32,7 +32,7 @@
     "full-report": {
       "purpose": "End-to-end multi-phase analysis: RE report, classification, attack surface, topology, specialized",
       "file": "full-report.md",
-      "skills_used": ["decompiled-code-extractor", "generate-re-report", "classify-functions", "map-attack-surface", "callgraph-tracer", "com-interface-reconstruction", "reconstruct-types"],
+      "skills_used": ["decompiled-code-extractor", "function-index", "generate-re-report", "classify-functions", "map-attack-surface", "security-dossier", "callgraph-tracer", "com-interface-reconstruction", "reconstruct-types"],
       "agents_used": ["triage-coordinator", "re-analyst"],
       "parameters": "<module> [--brief]",
       "grind_loop": true,
@@ -41,7 +41,7 @@
     "compare-modules": {
       "purpose": "Cross-module comparison: dependencies, API overlap, classification distributions",
       "file": "compare-modules.md",
-      "skills_used": ["decompiled-code-extractor", "callgraph-tracer", "generate-re-report", "classify-functions", "import-export-resolver"],
+      "skills_used": ["decompiled-code-extractor", "function-index", "callgraph-tracer", "generate-re-report", "classify-functions", "import-export-resolver"],
       "agents_used": [],
       "parameters": "<module_A> <module_B> [module_C ...] | --all",
       "grind_loop": false,
@@ -50,7 +50,7 @@
     "explain": {
       "purpose": "Quick structured explanation of what a function does",
       "file": "explain.md",
-      "skills_used": ["decompiled-code-extractor", "classify-functions"],
+      "skills_used": ["decompiled-code-extractor", "function-index", "classify-functions", "callgraph-tracer", "security-dossier"],
       "agents_used": ["re-analyst"],
       "parameters": "[module] <function> [--depth N]",
       "grind_loop": false,
@@ -122,7 +122,7 @@
     "hunt-execute": {
       "purpose": "Execute a /hunt-plan research plan or inline hypothesis: run investigation commands, collect evidence, score confidence",
       "file": "hunt-execute.md",
-      "skills_used": ["security-dossier", "map-attack-surface", "callgraph-tracer"],
+      "skills_used": ["ai-taint-scanner", "security-dossier", "map-attack-surface", "callgraph-tracer"],
       "agents_used": ["security-auditor"],
       "parameters": "[module] [--plan-file <path>] [--hypothesis \"<statement>\"]",
       "grind_loop": true,
@@ -131,8 +131,8 @@
     "batch-audit": {
       "purpose": "Audit top N entry points or privilege-boundary handlers in parallel with consolidated security and exploitability report",
       "file": "batch-audit.md",
-      "skills_used": ["security-dossier", "classify-functions", "map-attack-surface", "rpc-interface-analysis", "com-interface-analysis", "winrt-interface-analysis"],
-      "agents_used": ["security-auditor"],
+      "skills_used": ["decompiled-code-extractor", "function-index", "batch-lift", "security-dossier", "classify-functions", "map-attack-surface", "rpc-interface-analysis", "com-interface-analysis", "winrt-interface-analysis"],
+      "agents_used": [],
       "parameters": "<module> [func1 func2 ...] [--top N] [--min-score S] [--class ClassName] [--privilege-boundary]",
       "grind_loop": true,
       "workspace_protocol": true
@@ -140,7 +140,7 @@
     "xref": {
       "purpose": "Quick cross-reference lookup: show callers and callees in a compact table",
       "file": "xref.md",
-      "skills_used": ["callgraph-tracer", "function-index"],
+      "skills_used": ["decompiled-code-extractor", "callgraph-tracer", "function-index"],
       "agents_used": ["re-analyst"],
       "parameters": "[module] <function>",
       "grind_loop": false,
@@ -150,7 +150,7 @@
       "purpose": "AI-driven scan for memory corruption: buffer overflows, integer overflows, use-after-free, type confusion",
       "file": "memory-scan.md",
       "skills_used": ["ai-memory-corruption-scanner", "decompiled-code-extractor", "map-attack-surface"],
-      "agents_used": ["memory-corruption-scanner"],
+      "agents_used": ["memory-corruption-scanner", "security-auditor"],
       "parameters": "<module> [function] [--depth N]",
       "grind_loop": false,
       "workspace_protocol": true
@@ -159,7 +159,7 @@
       "purpose": "AI-driven scan for logic vulnerabilities (auth bypass, state confusion) with adversarial prompting and skeptic verification",
       "file": "ai-logical-bug-scan.md",
       "skills_used": ["ai-logic-scanner", "decompiled-code-extractor", "map-attack-surface"],
-      "agents_used": ["logic-scanner"],
+      "agents_used": ["logic-scanner", "security-auditor"],
       "parameters": "<module> [function] [--depth N]",
       "grind_loop": false,
       "workspace_protocol": true
@@ -176,7 +176,7 @@
     "imports": {
       "purpose": "Query PE import/export relationships: who exports, who imports, dependency graphs, forwarder chains",
       "file": "imports.md",
-      "skills_used": ["import-export-resolver", "decompiled-code-extractor"],
+      "skills_used": ["import-export-resolver"],
       "agents_used": [],
       "parameters": "[module] [--function name] [--consumers] [--forwarders] [--diagram]",
       "grind_loop": false,
@@ -195,7 +195,7 @@
       "purpose": "Unified vulnerability scan: memory corruption + logic flaws + taint analysis with verification and exploitability scoring",
       "file": "scan.md",
       "skills_used": ["decompiled-code-extractor", "ai-memory-corruption-scanner", "ai-logic-scanner", "ai-taint-scanner", "map-attack-surface", "security-dossier"],
-      "agents_used": ["security-auditor"],
+      "agents_used": ["security-auditor", "memory-corruption-scanner", "logic-scanner", "taint-scanner"],
       "parameters": "<module> [function] [--top N] [--memory-only] [--logic-only] [--taint-only] [--auto-audit]",
       "grind_loop": true,
       "workspace_protocol": true

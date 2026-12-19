@@ -55,6 +55,8 @@ from helpers import emit_error, open_individual_analysis_db
 from helpers.assembly_prefix import strip_ea_prefix, strip_ea_prefix_multiline
 from helpers.errors import ErrorCode, db_error_handler, safe_parse_args
 from helpers.json_output import emit_json
+from helpers.progress import status_message
+from helpers.script_runner import get_workspace_args
 
 # ---------------------------------------------------------------------------
 # Header file parser
@@ -451,6 +453,8 @@ def main() -> None:
     args = safe_parse_args(parser)
 
     db_path = resolve_db_path(args.db_path)
+    if not Path(db_path).is_file():
+        emit_error(f"Database not found: {db_path}", ErrorCode.NOT_FOUND)
 
     header_path = Path(args.header)
     if not header_path.is_absolute():
@@ -458,22 +462,23 @@ def main() -> None:
     if not header_path.exists():
         emit_error(f"Header file not found: {header_path}", ErrorCode.NOT_FOUND)
 
-    header_text = header_path.read_text(encoding="utf-8")
+    header_text = header_path.read_text(encoding="utf-8-sig")
     header_structs = parse_header(header_text)
 
     if not header_structs:
         emit_error("No struct definitions found in header file.", ErrorCode.PARSE_ERROR)
 
-    print(
+    status_message(
         f"Parsed {len(header_structs)} struct(s) from header: "
-        f"{', '.join(sorted(header_structs))}",
-        file=sys.stderr,
+        f"{', '.join(sorted(header_structs))}"
     )
 
     with db_error_handler(db_path, "validating layout"):
         result = validate_layout(db_path, header_structs, class_filter=args.class_name)
 
-    if args.json:
+    ws_args = get_workspace_args(args)
+    force_json = args.json or bool(ws_args["workspace_dir"])
+    if force_json:
         emit_json(result, default=str)
         return
 

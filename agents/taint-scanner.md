@@ -41,7 +41,7 @@ dangerous sink argument, do not report it.
 
 ## When to Use
 
-- Invoked by the `/taint-scan` command for module-wide or per-function scanning
+- Invoked by the `/taint` command for module-wide or per-function scanning
 - As a subagent from `/scan` for the taint analysis phase
 - When a user asks to trace attacker-controlled data, find unsanitized inputs
   reaching dangerous sinks, map trust boundary crossings, or identify missing
@@ -63,7 +63,7 @@ dangerous sink argument, do not report it.
 | `.claude/skills/ai-taint-scanner/scripts/build_threat_model.py <db_path> --json` | Module threat model (service type, privilege, attacker model, IPC boundaries, trust zones) |
 | `.claude/skills/ai-taint-scanner/scripts/prepare_context.py <db_path> --function <name> --depth 5 --json` | Callgraph JSON with taint-enriched annotations for a specific function |
 | `.claude/skills/ai-taint-scanner/scripts/prepare_context.py <db_path> --entry-points --depth 5 --json` | Callgraph JSON with taint-enriched annotations from auto-discovered entry points |
-| `.claude/skills/ai-taint-scanner/scripts/prepare_context.py <db_path> --function <name> --threat-model <path> --json` | Callgraph JSON reusing IPC boundary data from a pre-computed threat model |
+| `.claude/skills/ai-taint-scanner/scripts/prepare_context.py <db_path> --function <name> --depth 5 --with-code --json` | Callgraph JSON with pre-loaded decompiled code for depth 0+1 MUST_READ functions |
 
 ### On-Demand Function Data (decompiled-code-extractor skill)
 

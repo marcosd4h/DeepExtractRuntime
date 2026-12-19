@@ -482,7 +482,7 @@ class TestBuildIndexScript:
         assert data["status"] == "ok"
 
     def test_missing_tracking_db_degrades_gracefully(self, tmp_path):
-        """A nonexistent tracking DB should degrade gracefully with empty results."""
+        """A nonexistent tracking DB emits structured NOT_FOUND error and exits non-zero."""
         fake = str(tmp_path / "nonexistent.db")
         result = subprocess.run(
             [sys.executable, str(_SCRIPTS_DIR / "build_index.py"),
@@ -490,11 +490,11 @@ class TestBuildIndexScript:
             capture_output=True, text=True, timeout=30,
             env=_SUBPROCESS_ENV,
         )
-        assert result.returncode == 0
-        data = json.loads(result.stdout)
-        assert data["status"] == "ok"
-        assert data["module_count"] == 0
-        assert data["total_exports"] == 0
+        assert result.returncode != 0
+        assert result.stdout.strip() == ""
+        err = json.loads(result.stderr.strip().splitlines()[-1])
+        assert err["code"] == "NOT_FOUND"
+        assert "not found" in err["error"].lower()
 
 
 class TestQueryFunctionScript:

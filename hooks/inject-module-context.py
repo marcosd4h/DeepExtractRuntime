@@ -181,10 +181,15 @@ def main() -> None:
         platform = detect_hook_platform(stdin_data)
         workspace_root, agent_dir = resolve_hook_workspace_and_agent(stdin_data, _AGENT_DIR)
 
-        context_level = _normalize_context_level(
+        raw_stdin_level = (
             stdin_data.get("context_level") if isinstance(stdin_data, dict) else None
         )
-        if context_level == _DEFAULT_CONTEXT_LEVEL:
+        stdin_level_str = (
+            str(raw_stdin_level).strip().lower() if raw_stdin_level is not None else ""
+        )
+        if stdin_level_str in _CONTEXT_LEVELS:
+            context_level = stdin_level_str
+        else:
             context_level = _normalize_context_level(
                 os.environ.get("DEEPEXTRACT_CONTEXT_LEVEL")
             )

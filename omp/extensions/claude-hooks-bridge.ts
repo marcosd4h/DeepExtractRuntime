@@ -156,6 +156,12 @@ function fallbackBridgeScript(workspace: string, agentDir?: string): string {
 	return candidates[0];
 }
 
+function samePath(a: string, b: string): boolean {
+	const na = path.resolve(a);
+	const nb = path.resolve(b);
+	return process.platform === "win32" ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
 export function ensureLayout(cwd: string): LayoutState {
 	const resolvedCwd = path.resolve(cwd);
 
@@ -189,7 +195,7 @@ export function ensureLayout(cwd: string): LayoutState {
 	const envRuntime = (process.env.DEEPEXTRACT_RUNTIME_DIR || "").trim();
 	if (envRuntime) {
 		const agentDir = path.resolve(envRuntime);
-		const workspace = resolvedCwd === agentDir ? path.dirname(agentDir) : resolvedCwd;
+		const workspace = samePath(resolvedCwd, agentDir) ? path.dirname(agentDir) : resolvedCwd;
 		return {
 			cwdKey: resolvedCwd,
 			workspace,
@@ -243,11 +249,12 @@ export function ensureLayout(cwd: string): LayoutState {
 }
 
 function writeBridgeHealth(workspace: string, payload: Record<string, unknown>): void {
+	let tmp = "";
 	try {
 		const dir = path.join(workspace, "work", ".session_state");
 		fs.mkdirSync(dir, { recursive: true });
 		const file = path.join(dir, "omp_hooks_bridge_health.json");
-		const tmp = file + ".tmp";
+		tmp = `${file}.${process.pid}.tmp`;
 		fs.writeFileSync(
 			tmp,
 			JSON.stringify({ ...payload, ts: new Date().toISOString() }, null, 2) + "\n",
@@ -255,6 +262,13 @@ function writeBridgeHealth(workspace: string, payload: Record<string, unknown>):
 		);
 		fs.renameSync(tmp, file);
 	} catch {
+		if (tmp) {
+			try {
+				fs.unlinkSync(tmp);
+			} catch {
+				// ignore cleanup failure
+			}
+		}
 		// best-effort
 	}
 }
@@ -397,7 +411,7 @@ export default function claudeHooksBridge(pi: ExtensionAPI) {
 
 	function getLayout(cwd?: string): LayoutState {
 		const target = path.resolve(cwd || process.cwd());
-		if (!cachedLayout || cachedLayout.cwdKey !== target) {
+		if (!cachedLayout || !samePath(cachedLayout.cwdKey, target)) {
 			cachedLayout = ensureLayout(target);
 		}
 		return cachedLayout;

@@ -157,13 +157,13 @@ python .claude/skills/batch-lift/scripts/collect_functions.py <db_path> --class 
 
 ```bash
 # Look up a function by name (returns JSON with library tags)
-python .claude/skills/function-index/scripts/lookup_function.py <module_name> <function_name> --json
+python .claude/skills/function-index/scripts/lookup_function.py --module <module_name> --function <function_name> --json
 
 # Index all functions for a module (with library stats)
 python .claude/skills/function-index/scripts/index_functions.py <module_name> --stats --json
 
 # Resolve which file contains a function
-python .claude/skills/function-index/scripts/resolve_function_file.py <module_name> <function_name> --json
+python .claude/skills/function-index/scripts/resolve_function_file.py --module <module_name> --function <function_name> --json
 ```
 
 Use `load_function_index_for_db(db_path)` from helpers to programmatically check library tags. Functions tagged with a `library` value (e.g. WIL, WRL, STL) are compiler/framework boilerplate and can usually be skipped during lifting.
@@ -491,7 +491,7 @@ extracted_dbs/                    SQLite analysis DBs
 extracted_dbs/analyzed_files.db   Module index (name -> DB path, status)
 .claude/helpers/                   Python modules for DB access
 .claude/docs/                      Data format references
-.claude/skills/                   14 analysis skills with scripts/
+.claude/skills/                   17 analysis skills with scripts/
 .claude/agents/code-lifter/
   scripts/
     _common.py                    Shared utilities

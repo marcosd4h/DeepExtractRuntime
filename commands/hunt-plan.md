@@ -85,7 +85,7 @@ Ask focused questions using the AskQuestion tool. Tailor to the mode:
 
 | Cross-module scenario | Recommended workflow |
 |---|---|
-| Dependency chain (A calls B calls C) | Per-module `/triage` -> `/imports` for dependency graph -> `/taint` with `--cross-module` |
+| Dependency chain (A calls B calls C) | Per-module `/triage` -> `/imports` for dependency graph -> `/taint` (cross-module callgraph tracing) |
 | Shared attack surface (A and B expose similar APIs) | Per-module `/triage` -> `/compare-modules` -> parallel `/batch-audit` -> `/prioritize --all` |
 | COM/RPC client-server | `/com` or `/rpc` to map interfaces -> trace from client to server -> `/audit` server-side handlers |
 | Variant hunting across modules | `/hunt-plan hypothesis` with variant pattern per module -> `/prioritize` to rank cross-module |
@@ -273,7 +273,7 @@ Following attacker-controlled data across DLL boundaries.
 /triage <mod_entry>                       # Entry module recon
 /triage <mod_target>                      # Target module recon
 /imports --function <api> --consumers     # Map import/export relationship
-/taint <mod_target> <handler> --cross-module      # Taint with cross-module
+/taint <mod_target> <handler> --depth 5           # Cross-module taint trace
 -> Review: trust boundary crossings, guard coverage
 /audit <mod_target> <sink_func>                   # Audit the sink function
 ```

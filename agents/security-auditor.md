@@ -68,7 +68,7 @@ Logic vulnerability scanning is now handled by the `logic-scanner` agent via `/a
 
 ## Workflow: Full Security Audit
 
-> **Orchestration:** `run_security_scan.py` automates this entire 6-phase pipeline.
+> **Orchestration:** `run_security_scan.py` automates this entire 4-phase pipeline.
 > The phases below describe the logical flow. When using the agent's entry script,
 > pass `--goal scan` for the full pipeline, `--goal audit --function <name>` for a
 > targeted audit, or `--goal hunt` for hypothesis-driven scanning. The script

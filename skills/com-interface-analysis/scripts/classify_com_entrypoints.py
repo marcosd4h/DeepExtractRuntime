@@ -19,7 +19,7 @@ from pathlib import Path
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
-from _common import ComMethod, emit_json, parse_context, require_com_index
+from _common import CONTEXT_CHOICES, ComMethod, emit_json, normalize_context, parse_context, require_com_index
 from helpers.errors import safe_parse_args
 
 _CATEGORY_PATTERNS: list[tuple[str, re.Pattern]] = [
@@ -51,7 +51,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Classify COM entry points.")
     parser.add_argument("module", nargs="?", help="Module name")
     parser.add_argument("--system-wide", action="store_true", help="Classify all modules")
-    parser.add_argument("--context", help="Filter by access context")
+    parser.add_argument("--context", type=normalize_context, choices=CONTEXT_CHOICES,
+                        help="Filter by access context")
     parser.add_argument("--json", action="store_true", help="JSON output")
     args = safe_parse_args(parser)
 

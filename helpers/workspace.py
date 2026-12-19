@@ -11,12 +11,97 @@ the ``Helpers -> Data`` dependency direction).
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
+import sys
 import tempfile
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
+
+
+_MANIFEST_LOCK_FILE = ".manifest.lock"
+_THREAD_LOCKS: dict[str, threading.Lock] = {}
+_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+def _get_thread_lock(key: str) -> threading.Lock:
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _manifest_lock(run_path: Path, timeout: float = 15.0) -> Iterator[None]:
+    """Acquire an exclusive intra-process + cross-process lock for manifest.json."""
+    run_path.mkdir(parents=True, exist_ok=True)
+    lock_path = (run_path / _MANIFEST_LOCK_FILE).resolve()
+    thread_lock = _get_thread_lock(str(lock_path))
+
+    with thread_lock:
+        fh = open(lock_path, "a+b")
+        locked = False
+        try:
+            deadline = time.monotonic() + timeout
+            delay = 0.005
+            if sys.platform == "win32":
+                import msvcrt
+
+                fh.seek(0, os.SEEK_END)
+                if fh.tell() == 0:
+                    fh.write(b"\0")
+                    fh.flush()
+                while True:
+                    fh.seek(0)
+                    try:
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Timed out waiting for manifest lock: {lock_path}"
+                            )
+                        time.sleep(delay)
+                        delay = min(delay * 1.5, 0.05)
+            else:
+                import fcntl
+
+                while True:
+                    try:
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        locked = True
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(
+                                f"Timed out waiting for manifest lock: {lock_path}"
+                            )
+                        time.sleep(delay)
+                        delay = min(delay * 1.5, 0.05)
+            yield
+        finally:
+            if locked:
+                try:
+                    if sys.platform == "win32":
+                        import msvcrt
+
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            fh.close()
 
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -179,7 +264,16 @@ def atomic_write_text(path: Path, text: str) -> None:
         ) as tmp:
             tmp.write(text)
             tmp_path = Path(tmp.name)
-        tmp_path.replace(path)
+        delay = 0.01
+        for attempt in range(8):
+            try:
+                tmp_path.replace(path)
+                break
+            except PermissionError:
+                if attempt == 7:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 1.5, 0.15)
     finally:
         if tmp_path and tmp_path.exists():
             try:
@@ -493,18 +587,9 @@ def update_manifest(
     status: str,
     summary_path: str | Path,
 ) -> dict[str, Any]:
-    """Upsert a step status record in run manifest.json."""
+    """Upsert a step status record in run manifest.json (process- and thread-safe)."""
     run_path = normalize_run_dir(run_dir)
     manifest_path = run_path / MANIFEST_FILE
-
-    manifest = json_load(manifest_path, default={})
-    if not isinstance(manifest, dict):
-        manifest = {}
-
-    steps = manifest.setdefault("steps", {})
-    if not isinstance(steps, dict):
-        steps = {}
-        manifest["steps"] = steps
 
     safe_step = safe_name(step_name, fallback="step")
     summary_raw = Path(summary_path).expanduser()
@@ -517,17 +602,27 @@ def update_manifest(
     except ValueError:
         summary_rel = str(summary_abs)
 
-    steps[safe_step] = {
-        "status": status,
-        "summary_path": summary_rel,
-        "updated_at": utc_iso(),
-    }
+    with _manifest_lock(run_path):
+        manifest = json_load(manifest_path, default={})
+        if not isinstance(manifest, dict):
+            manifest = {}
 
-    manifest.setdefault("run_id", run_path.name)
-    manifest.setdefault("created_at", utc_iso())
-    manifest["updated_at"] = utc_iso()
-    json_dump(manifest_path, manifest)
-    return manifest
+        steps = manifest.setdefault("steps", {})
+        if not isinstance(steps, dict):
+            steps = {}
+            manifest["steps"] = steps
+
+        steps[safe_step] = {
+            "status": status,
+            "summary_path": summary_rel,
+            "updated_at": utc_iso(),
+        }
+
+        manifest.setdefault("run_id", run_path.name)
+        manifest.setdefault("created_at", utc_iso())
+        manifest["updated_at"] = utc_iso()
+        json_dump(manifest_path, manifest)
+        return manifest
 
 
 # ---------------------------------------------------------------------------

@@ -113,8 +113,7 @@ Present the xref table directly in chat. No file is saved for this lightweight c
 - `/explain <module> <callee>` -- understand what a callee does
 - `/audit <module> <function> --diagram` -- full security audit with call graph diagram
 - `/audit <module> <function>` -- security audit on the function
-- `/taint <module> <function>` -- trace parameter data flow into callees
-- `/taint <module> <function>` -- check if tainted data reaches dangerous callees
+- `/taint <module> <function>` -- trace attacker-controlled data into dangerous callees
 
 ## Error Handling
 

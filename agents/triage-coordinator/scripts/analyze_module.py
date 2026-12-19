@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -59,6 +60,7 @@ from helpers.config import get_config_value
 from helpers.errors import ErrorCode, emit_error, log_warning, safe_parse_args
 from helpers.json_output import emit_json
 from helpers.progress import status_message
+from helpers.script_runner import get_workspace_args
 
 
 # ---------------------------------------------------------------------------
@@ -197,10 +199,11 @@ def _security_dossier_steps(
     top_functions = extract_top_entrypoints(results, workspace_run_dir)
 
     for fname in top_functions[:top_n]:
+        safe_fname = re.sub(r"[^A-Za-z0-9_.-]+", "_", fname).strip("_") or "fn"
         steps.append(PipelineStep(
-            f"dossier_{fname}",
+            f"dossier_{safe_fname}",
             "security-dossier", "build_dossier.py",
-            with_flag([db_path, fname, "--callee-depth", "2", "--json"], "--no-cache", no_cache),
+            with_flag([db_path, "--function", fname, "--callee-depth", "2", "--json"], "--no-cache", no_cache),
             description=f"Security dossier for {fname}",
             timeout=120,
             parallel_group="dossiers",
@@ -495,6 +498,13 @@ def run_pipeline(
     Returns structured JSON with step summaries + workspace references.
     """
     start_time = time.time()
+
+    # Validate goal and required arguments BEFORE creating workspace run directory
+    valid_goals = ("triage", "security", "full", "understand-function", "types")
+    if goal not in valid_goals:
+        emit_error(f"Unknown goal: {goal}", ErrorCode.INVALID_ARGS)
+    if goal == "understand-function" and not function_name:
+        emit_error("Function name required for understand-function goal", ErrorCode.INVALID_ARGS)
 
     if chars is None:
         chars = get_module_characteristics(db_path)
@@ -1002,6 +1012,11 @@ Goals:
 
     db_path = resolve_db_path(args.db_path)
 
+    if args.goal == "understand-function" and not args.function_name:
+        emit_error("Function name required for understand-function goal", ErrorCode.INVALID_ARGS)
+    if not Path(db_path).is_file():
+        emit_error(f"Database not found: {db_path}", ErrorCode.NOT_FOUND)
+
     # Get module characteristics first (fast, direct DB access)
     status_message("Fingerprinting module...")
     chars = get_module_characteristics(db_path)
@@ -1028,7 +1043,9 @@ Goals:
         no_cache=args.no_cache,
     )
 
-    if args.json:
+    ws_args = get_workspace_args(args)
+    force_json = args.json or bool(ws_args["workspace_dir"])
+    if force_json:
         emit_json(data, default=str)
     else:
         print_text_summary(data)

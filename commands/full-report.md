@@ -139,10 +139,10 @@ The triage-coordinator's plan from Setup Step 1b determines which specialized an
 14. **Global state hotspots** (if heavy global variable usage detected in Phase 2 classification)
     Analyze global variable usage patterns from the classification and dossier data.
 
-16. **Decompilation quality** (if module has >20% unnamed functions or index entries with `has_decompiled=false`)
+15. **Decompilation quality** (if module has >20% unnamed functions or index entries with `has_decompiled=false`)
     Use the **generate-re-report** skill (`analyze_decompilation_quality.py`) for quality metrics. Feed results into the Anomalies section.
 
-17. **Type reconstruction** (trait: `class_heavy` -- >3 C++ classes)
+16. **Type reconstruction** (trait: `class_heavy` -- >3 C++ classes)
     Use the **reconstruct-types** skill (`scan_struct_fields.py --all-classes --app-only`) to collect struct layouts for classes found in Phase 2.
 
 If the triage-coordinator plan is unavailable (e.g., script failure), fall back to manual signal detection from earlier phases.

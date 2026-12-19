@@ -117,7 +117,7 @@ python .claude/skills/decompiled-code-extractor/scripts/find_module_db.py <modul
 
 **Recommended Next Steps:**
 - `/audit <module> <function>` -- deep audit on CRITICAL/HIGH findings
-- `/taint <module> <function> --cross-module` -- cross-module impact assessment
+- `/taint <module> <function>` -- cross-module impact assessment
 - `/hunt-plan hypothesis <type> <module>` -- hypothesis-driven investigation on patterns
 - `/explain <module> <function>` -- understand what a flagged function does
 

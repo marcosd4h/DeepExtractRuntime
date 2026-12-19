@@ -18,7 +18,7 @@ from pathlib import Path
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_SCRIPT_DIR))
 
-from _common import WinrtServer, emit_json, parse_context, require_winrt_index
+from _common import CONTEXT_CHOICES, WinrtServer, emit_json, normalize_context, parse_context, require_winrt_index
 from helpers.errors import safe_parse_args
 
 
@@ -47,7 +47,8 @@ def _score_server(srv: WinrtServer) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Find WinRT privilege escalation targets.")
-    parser.add_argument("--context", default="medium_il_privileged",
+    parser.add_argument("--context", type=normalize_context, choices=CONTEXT_CHOICES,
+                        default="medium_il_privileged",
                         help="Access context (default: medium_il_privileged)")
     parser.add_argument("--top", type=int, default=0, help="Show top N targets")
     parser.add_argument("--json", action="store_true", help="JSON output")

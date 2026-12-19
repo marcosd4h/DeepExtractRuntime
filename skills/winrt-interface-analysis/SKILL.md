@@ -100,7 +100,9 @@ python .claude/skills/winrt-interface-analysis/scripts/classify_winrt_entrypoint
 
 ### `audit_winrt_security.py`
 
-Security audit combining WinRT metadata with decompiled code analysis.
+Security audit of WinRT server registrations (permissive SDDL, SYSTEM-identity
+OOP exposure, BaseTrust surface size, remote activation), resolving the target
+module name from the analysis DB's `file_info`.
 
 ```bash
 python .claude/skills/winrt-interface-analysis/scripts/audit_winrt_security.py <db_path> --json
@@ -171,8 +173,9 @@ python .claude/skills/winrt-interface-analysis/scripts/find_winrt_privesc.py --t
    `winrt.data_root` in `config/defaults.json` (default: `config/assets/winrt_data`).
 2. **One or more access contexts missing**: Load available contexts, log
    warning for missing ones. Analysis continues with partial data.
-3. **Analysis DB unavailable** (for `audit_winrt_security.py`): Fall back
-   to metadata-only audit using WinRT index data.
+3. **Analysis DB missing** (for `audit_winrt_security.py`): Exits with a
+   structured `NOT_FOUND` error on stderr. Use `resolve_winrt_server.py` or
+   `map_winrt_surface.py` for metadata-only inspection by module name.
 
 ## Diagnostics
 

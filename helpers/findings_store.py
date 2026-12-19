@@ -12,6 +12,7 @@ Public API:
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -146,7 +147,7 @@ def upsert_finding(finding: Finding, run_id: str = "", db_path: Optional[Path] =
     has a higher score, only metadata (verification_status, updated_at) is updated.
     """
     row = _finding_to_row(finding, run_id)
-    with _open_db(db_path) as conn:
+    with closing(_open_db(db_path)) as conn:
         existing = conn.execute(
             "SELECT score FROM findings WHERE dedup_key = ?", (row["dedup_key"],)
         ).fetchone()
@@ -219,7 +220,7 @@ def load_findings(
     params.append(limit)
 
     try:
-        with _open_db(db_path) as conn:
+        with closing(_open_db(db_path)) as conn:
             rows = conn.execute(query, params).fetchall()
             return [_row_to_finding(r) for r in rows]
     except sqlite3.OperationalError:
@@ -229,7 +230,7 @@ def load_findings(
 def load_findings_for_run(run_id: str, db_path: Optional[Path] = None) -> list[Finding]:
     """Load all findings from a specific scan run."""
     try:
-        with _open_db(db_path) as conn:
+        with closing(_open_db(db_path)) as conn:
             rows = conn.execute(
                 "SELECT * FROM findings WHERE run_id = ? ORDER BY score DESC", (run_id,)
             ).fetchall()
@@ -247,7 +248,7 @@ def update_verification(
     """Update verification status (and optionally score) for a finding."""
     now = datetime.now(timezone.utc).isoformat()
     try:
-        with _open_db(db_path) as conn:
+        with closing(_open_db(db_path)) as conn:
             if score is not None:
                 conn.execute(
                     "UPDATE findings SET verification_status=?, score=MAX(score, ?), updated_at=? WHERE dedup_key=?",
@@ -272,7 +273,7 @@ def update_exploitability(
     """Update exploitability score and rating for a finding."""
     now = datetime.now(timezone.utc).isoformat()
     try:
-        with _open_db(db_path) as conn:
+        with closing(_open_db(db_path)) as conn:
             conn.execute(
                 "UPDATE findings SET exploitability_score=?, exploitability_rating=?, updated_at=? WHERE dedup_key=?",
                 [score, rating, now, dedup_key],
@@ -289,7 +290,7 @@ def purge_old_findings(older_than_days: int = 30, db_path: Optional[Path] = None
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=older_than_days)).isoformat()
     try:
-        with _open_db(target) as conn:
+        with closing(_open_db(target)) as conn:
             cur = conn.execute("DELETE FROM findings WHERE updated_at < ?", (cutoff,))
             conn.commit()
             return cur.rowcount
@@ -307,7 +308,7 @@ def get_summary(module: Optional[str] = None, db_path: Optional[Path] = None) ->
         params.append(module)
 
     try:
-        with _open_db(db_path) as conn:
+        with closing(_open_db(db_path)) as conn:
             total = conn.execute(f"SELECT COUNT(*) {base_query}", params).fetchone()[0]
             top_row = conn.execute(f"SELECT MAX(score) {base_query}", params).fetchone()
             top_score = top_row[0] or 0.0 if top_row else 0.0

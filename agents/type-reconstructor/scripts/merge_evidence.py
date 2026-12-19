@@ -59,6 +59,9 @@ from _common import (
     parse_json_safe,
 )
 from helpers.errors import emit_error, ErrorCode, safe_parse_args
+from helpers.json_output import emit_json
+from helpers.progress import status_message
+from helpers.script_runner import get_workspace_args
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +295,7 @@ def main() -> None:
     if not scan_path.exists():
         emit_error(f"Scan output file not found: {scan_path}", ErrorCode.NOT_FOUND)
     try:
-        with open(scan_path, "r", encoding="utf-8") as f:
+        with open(scan_path, "r", encoding="utf-8-sig") as f:
             scan_data = json.load(f)
     except (json.JSONDecodeError, OSError) as exc:
         emit_error(f"Failed to read scan output: {exc}", ErrorCode.PARSE_ERROR)
@@ -304,22 +307,32 @@ def main() -> None:
         if not com_path.exists():
             emit_error(f"COM data file not found: {com_path}", ErrorCode.NOT_FOUND)
         try:
-            with open(com_path, "r", encoding="utf-8") as f:
+            with open(com_path, "r", encoding="utf-8-sig") as f:
                 com_data = json.load(f)
         except (json.JSONDecodeError, OSError) as exc:
             emit_error(f"Failed to read COM data: {exc}", ErrorCode.PARSE_ERROR)
 
     result = merge_evidence(scan_data, com_data=com_data, class_filter=args.class_name)
 
-    if args.json or args.output:
-        output_text = json.dumps(result, indent=2, default=str)
-        if args.output:
-            out_path = Path(args.output)
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(output_text, encoding="utf-8")
-            print(f"Merged output written to {out_path}", file=sys.stderr)
-        else:
-            print(output_text)
+    ws_args = get_workspace_args(args)
+    force_json = args.json or bool(ws_args["workspace_dir"])
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"status": "ok", **result}
+        out_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+        status_message(f"Merged output written to {out_path}")
+        if force_json:
+            emit_json({
+                "output_path": str(out_path),
+                "module": result["module"],
+                "types_merged": result["types_merged"],
+            }, default=str)
+        return
+
+    if force_json:
+        emit_json(result, default=str)
         return
 
     # Human-readable output

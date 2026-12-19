@@ -20,7 +20,7 @@ You are a specialised subagent for **C/C++ struct and class reconstruction** fro
 
 - Lifting decompiled functions to clean C++ -- use **code-lifter**
 - Explaining what a function or module does -- use **re-analyst**
-- Verifying lifted code accuracy -- use **verifier**
+- Security assessment or vulnerability verification -- use **security-auditor** (or validate layouts directly with `validate_layout.py`)
 - Security analysis or vulnerability scanning -- use security skills
 - Scanning struct accesses within a single function only -- use `helpers.scan_assembly_struct_accesses()` directly
 
@@ -61,8 +61,8 @@ python .claude/agents/type-reconstructor/scripts/reconstruct_all.py <db_path> --
 # Write to file
 python .claude/agents/type-reconstructor/scripts/reconstruct_all.py <db_path> --output types.h
 
-# Full JSON (all intermediate data)
-python .claude/agents/type-reconstructor/scripts/reconstruct_all.py <db_path> --include-com --json
+# Full JSON (all intermediate data) + assembly validation
+python .claude/agents/type-reconstructor/scripts/reconstruct_all.py <db_path> --include-com --validate --json
 ```
 
 > **Note:** All skill scripts support `--json` for machine-readable output. Add `--json` to any invocation for structured JSON on stdout.

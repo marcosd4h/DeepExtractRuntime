@@ -64,9 +64,9 @@ Workspace Health Check
 Extraction Data:   OK  (195 modules with DBs, 0 JSON-only)
 Analysis DBs:      OK  (50/195 sampled, 0 failed)
 Tracking DB:       OK  (analyzed_files.db found)
-Skills:            OK  (29/29 present)
-Agents:            OK  (6/6 present)
-Commands:          OK  (36/36 registered)
+Skills:            OK  (17/17 present)
+Agents:            OK  (8/8 present)
+Commands:          OK  (28/28 registered)
 Configuration:     OK
 Function Indexes:  OK  (50/195 sampled, 0 failed)
 Test Suite:        OK  (87 passed, 2 skipped)  [--full only]

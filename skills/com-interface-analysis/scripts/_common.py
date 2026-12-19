@@ -59,12 +59,24 @@ def is_clsid(value: str | None) -> bool:
     return bool(CLSID_RE.match(value))
 
 
+def normalize_context(value: str) -> str:
+    """Normalize a CLI --context value to lowercase underscore form."""
+    return value.strip().lower().replace("-", "_")
+
+
 def parse_context(value: str | None) -> ComAccessContext | None:
-    """Parse an access context string into an enum, or None."""
+    """Parse an access context string into an enum, or None when omitted.
+
+    Emits ``INVALID_ARGS`` if a non-empty unrecognized context is supplied.
+    """
     if not value:
         return None
-    value_upper = value.upper().replace("-", "_")
+    value_upper = value.strip().upper().replace("-", "_")
     try:
         return ComAccessContext[value_upper]
     except KeyError:
+        emit_error(
+            f"Invalid access context '{value}'. Valid values: {', '.join(CONTEXT_CHOICES)}",
+            ErrorCode.INVALID_ARGS,
+        )
         return None
