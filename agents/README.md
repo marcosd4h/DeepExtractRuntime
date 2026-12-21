@@ -4,7 +4,7 @@ Subagents are specialized AI agents that run in isolated context windows. In an
 installed workspace they live under `.claude/agents/` inside a
 `DeepExtractIDA_output_root`; in this source checkout they live in `agents/`.
 The parent agent delegates complex, context-heavy tasks to them and receives
-compact results back. The live registry currently defines 8 subagents.
+compact results back. The live registry currently defines 12 subagents.
 
 **Registry**: `registry.json` in this directory is the machine-readable source of truth for all agents -- listing type, entry scripts with accepted parameters, skills used, and JSON output support. It is loaded by `inject-module-context.py` at session start and validated by the infrastructure test suite.
 
@@ -22,7 +22,11 @@ Parent Agent (main conversation)
   ├─ code-lifter                 Lift/rewrite class methods with shared context
   ├─ memory-corruption-scanner   AI-driven memory corruption vulnerability scanner (LLM-only)
   ├─ logic-scanner               AI-driven logic vulnerability scanner (LLM-only)
-  └─ taint-scanner               AI-driven taint analysis scanner (LLM-only)
+  ├─ taint-scanner               AI-driven taint analysis scanner (LLM-only)
+  ├─ com-auditor                 AI-driven COM interface security auditor (LLM-only)
+  ├─ rpc-auditor                 AI-driven RPC interface security auditor (LLM-only)
+  ├─ winrt-auditor               AI-driven WinRT interface security auditor (LLM-only)
+  └─ dispatch-auditor            AI-driven dispatch table security auditor (LLM-only)
 ```
 
 Subagents **cannot launch other subagents**. The parent agent orchestrates all delegation. Multiple subagents can run in parallel when their work is independent.
@@ -405,6 +409,58 @@ AI-driven taint analysis scanner. Operates as an LLM subagent receiving callgrap
 
 ---
 
+### com-auditor
+
+**Type:** analyst (LLM-only)
+**File:** `com-auditor.md`
+
+AI-driven COM interface security auditor analyzing COM handler implementations for logical exploitation: elevation moniker bypass, custom `IMarshal` / marshalling abuse, permissive launch/access SDDL, cross-apartment proxy blanket manipulation, missing `CoImpersonateClient`/`CoRevertToSelf`, and NTLM coercion.
+
+**When to use:** Launched by `/com-audit` to audit COM servers and vtable methods prepared by the `com-security-audit` skill.
+
+**Skills used:** `com-security-audit`, `decompiled-code-extractor`, `map-attack-surface`, `com-interface-analysis`, `callgraph-tracer`
+
+---
+
+### rpc-auditor
+
+**Type:** analyst (LLM-only)
+**File:** `rpc-auditor.md`
+
+AI-driven RPC interface security auditor analyzing RPC handler implementations for logical exploitation: missing `RpcImpersonateClient`/`RpcRevertToSelf`, access check bypasses (`SsCheckAccess`/`AccessCheck`), security callback gaps, confused deputy primitives, local-caller privilege escalation, and NTLM coercion.
+
+**When to use:** Launched by `/rpc-audit` to audit RPC interfaces and auth-level groups prepared by the `rpc-security-audit` skill.
+
+**Skills used:** `rpc-security-audit`, `decompiled-code-extractor`, `map-attack-surface`, `rpc-interface-analysis`, `callgraph-tracer`
+
+---
+
+### winrt-auditor
+
+**Type:** analyst (LLM-only)
+**File:** `winrt-auditor.md`
+
+AI-driven WinRT interface security auditor analyzing WinRT server implementations for logical exploitation: `BaseTrust` trust-level bypasses, missing `CheckTokenCapability` enforcement, `RuntimeBroker` forwarding escape, activation filter gaps, and NTLM coercion.
+
+**When to use:** Launched by `/winrt-audit` to audit WinRT classes and trust-level groups prepared by the `winrt-security-audit` skill.
+
+**Skills used:** `winrt-security-audit`, `decompiled-code-extractor`, `map-attack-surface`, `winrt-interface-analysis`, `callgraph-tracer`
+
+---
+
+### dispatch-auditor
+
+**Type:** analyst (LLM-only)
+**File:** `dispatch-auditor.md`
+
+AI-driven dispatch table security auditor analyzing function-pointer dispatch tables and parallel metadata tables for size/write mismatches, selector bounds bypasses, cross-slot validation asymmetry, parser state confusion, and type confusion.
+
+**When to use:** Launched by `/dispatch-audit` to audit dispatch tables and handler slots prepared by the `dispatch-table-audit` skill.
+
+**Skills used:** `dispatch-table-audit`, `decompiled-code-extractor`, `map-attack-surface`, `callgraph-tracer`
+
+---
+
 ## Shared Infrastructure
 
 All subagents share access to the same workspace resources:
@@ -480,6 +536,10 @@ Each module also has `extracted_code/{module}/module_profile.json` with pre-comp
   memory-corruption-scanner.md                  # Memory corruption scanner subagent definition
   logic-scanner.md                              # Logic scanner subagent definition
   taint-scanner.md                              # Taint scanner subagent definition
+  com-auditor.md                                # COM interface security auditor definition
+  rpc-auditor.md                                # RPC interface security auditor definition
+  winrt-auditor.md                              # WinRT interface security auditor definition
+  dispatch-auditor.md                           # Dispatch table security auditor definition
   re-analyst/
     scripts/
       _common.py                                # Shared utilities
@@ -516,6 +576,18 @@ Each module also has `extracted_code/{module}/module_profile.json` with pre-comp
   taint-scanner/
     scripts/
       _common.py                                # Infrastructure stub (LLM-only agent)
+  com-auditor/
+    scripts/
+      _common.py                                # Infrastructure stub (LLM-only agent)
+  rpc-auditor/
+    scripts/
+      _common.py                                # Infrastructure stub (LLM-only agent)
+  winrt-auditor/
+    scripts/
+      _common.py                                # Infrastructure stub (LLM-only agent)
+  dispatch-auditor/
+    scripts/
+      _common.py                                # Infrastructure stub (LLM-only agent)
 ```
 
 ## When to Use Which Subagent
@@ -533,6 +605,10 @@ Each module also has `extracted_code/{module}/module_profile.json` with pre-comp
 | Verify security findings with fresh eyes | **security-auditor** | `/audit`, `/taint`, `/memory-scan`, `/ai-logical-bug-scan` launch as subagent |
 | Reconstruct struct/class definitions | **type-reconstructor** | `/reconstruct-types` uses `reconstruct_all.py` script |
 | Generate C++ header files from a binary | **type-reconstructor** | `reconstruct_all.py --output types.h` |
+| Audit COM server methods for logical EoP / elevation bypass | **com-auditor** | `/com-audit` launches as subagent |
+| Audit RPC handlers for impersonation / access check bugs | **rpc-auditor** | `/rpc-audit` launches as subagent |
+| Audit WinRT servers for trust-level / broker bypasses | **winrt-auditor** | `/winrt-audit` launches as subagent |
+| Audit dispatch tables for size/bounds/cross-slot bugs | **dispatch-auditor** | `/dispatch-audit` launches as subagent |
 | Lift all methods of a C++ class | **code-lifter** | `/lift-class` launches as subagent |
 | Lift related functions with shared context | **code-lifter** | Launched as subagent with shared state |
 

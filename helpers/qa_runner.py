@@ -44,6 +44,7 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
 import sys
 import time
@@ -257,10 +258,109 @@ def _resolve_db_and_module_aliases(workspace: Path) -> tuple[dict[str, str], dic
                 if short not in aliases and len(entries) == 1:
                     aliases[short] = entries[0][0]
                     mod_aliases[short] = entries[0][1]
+
+            # Dynamic workspace-agnostic role aliases (smallest suitable DB on disk)
+            sized_entries: list[tuple[int, str, str]] = []
+            by_file_lower: dict[str, tuple[int, str, str]] = {}
+            for mod in data.get("modules", []):
+                name = mod.get("file_name", "")
+                db = mod.get("analysis_db_path", "")
+                if not (name and db):
+                    continue
+                db_rel = f"extracted_dbs/{db}" if not db.startswith("extracted_dbs") else db
+                db_abs = workspace / db_rel
+                try:
+                    sz = db_abs.stat().st_size if db_abs.is_file() else 0
+                except OSError:
+                    sz = 0
+                if sz <= 0:
+                    continue
+                sized_entries.append((sz, db_rel, name))
+                key_l = name.lower()
+                if key_l not in by_file_lower or sz < by_file_lower[key_l][0]:
+                    by_file_lower[key_l] = (sz, db_rel, name)
+
+            if "small" not in aliases and sized_entries:
+                sized_entries.sort(key=lambda item: item[0])
+                chosen = next(
+                    (e for e in sized_entries if e[0] > 150_000 and _first_function_name(workspace / e[1])),
+                    sized_entries[0],
+                )
+                aliases["small"] = chosen[1]
+                mod_aliases["small"] = chosen[2]
+
+            _populate_ipc_role_aliases(aliases, mod_aliases, by_file_lower)
     except Exception:
         pass
 
     return aliases, mod_aliases
+
+
+_FN_CACHE: dict[str, Optional[str]] = {}
+
+
+def _first_function_name(db_abs: Path) -> Optional[str]:
+    """Return a clean, deterministic function name from *db_abs* (read-only)."""
+    cache_key = str(db_abs)
+    if cache_key in _FN_CACHE:
+        return _FN_CACHE[cache_key]
+    fn_name: Optional[str] = None
+    conn: Optional[sqlite3.Connection] = None
+    try:
+        if db_abs.is_file() and db_abs.stat().st_size > 0:
+            conn = sqlite3.connect(f"file:{db_abs.as_posix()}?mode=ro", uri=True)
+            conn.execute("PRAGMA query_only = ON")
+            row = conn.execute(
+                "SELECT function_name FROM functions "
+                "WHERE function_name IS NOT NULL AND function_name != '' "
+                "AND function_name NOT LIKE '% %' "
+                "ORDER BY function_id LIMIT 1"
+            ).fetchone()
+            if row and row[0]:
+                fn_name = str(row[0])
+    except (sqlite3.Error, OSError):
+        fn_name = None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+    _FN_CACHE[cache_key] = fn_name
+    return fn_name
+
+
+def _populate_ipc_role_aliases(
+    aliases: dict[str, str],
+    mod_aliases: dict[str, str],
+    by_file_lower: dict[str, tuple[int, str, str]],
+) -> None:
+    """Populate <db:com>, <db:rpc>, and <db:winrt> with the smallest matching workspace DB."""
+    if not by_file_lower:
+        return
+    loaders = (
+        ("com", "helpers.com_index", "get_com_index"),
+        ("rpc", "helpers.rpc_index", "get_rpc_index"),
+        ("winrt", "helpers.winrt_index", "get_winrt_index"),
+    )
+    for role, mod_path, getter_name in loaders:
+        if role in aliases:
+            continue
+        try:
+            idx_mod = __import__(mod_path, fromlist=[getter_name])
+            idx = getattr(idx_mod, getter_name)()
+            host_mods = {m.lower() for m in idx.get_all_modules()}
+            matches = [
+                by_file_lower[m]
+                for m in host_mods
+                if m in by_file_lower and by_file_lower[m][0] > 150_000
+            ]
+            if matches:
+                matches.sort(key=lambda item: item[0])
+                aliases[role] = matches[0][1]
+                mod_aliases[role] = matches[0][2]
+        except Exception:
+            continue
 
 
 def resolve_db_paths(workspace: Path) -> dict[str, str]:
@@ -282,6 +382,7 @@ def resolve_db_paths(workspace: Path) -> dict[str, str]:
 
 _VAR_RE = re.compile(r"<db:(\w+)>")
 _MOD_VAR_RE = re.compile(r"<mod:(\w+)>")
+_FN_VAR_RE = re.compile(r"<fn:(\w+)>")
 
 
 def resolve_command(
@@ -325,8 +426,16 @@ def resolve_command(
         from helpers.module_discovery import db_stem_from_filename, dir_name_to_file_name
         return dir_name_to_file_name(db_stem_from_filename(Path(db_aliases[key]).name))
 
+    def _replace_fn(m: re.Match) -> str:
+        key = _lookup_key(m.group(1))
+        if key is None:
+            return m.group(0)
+        fn_name = _first_function_name(workspace / db_aliases[key])
+        return fn_name if fn_name else m.group(0)
+
     resolved = _VAR_RE.sub(_replace_db, cmd)
     resolved = _MOD_VAR_RE.sub(_replace_mod, resolved)
+    resolved = _FN_VAR_RE.sub(_replace_fn, resolved)
     resolved = resolved.replace("<path>", os.devnull)
 
     # Strip shell redirections (subprocess.run captures output already)
@@ -469,7 +578,17 @@ def _stderr_has_real_issues(stderr: str) -> bool:
     progress) is expected on stderr per the JSON output convention and
     should not trigger a warning.
     """
-    return any(p in stderr for p in _STDERR_ISSUE_PATTERNS)
+    for line in stderr.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("[status]"):
+            if "Traceback" in stripped:
+                return True
+            continue
+        if any(p in stripped for p in _STDERR_ISSUE_PATTERNS):
+            return True
+    return False
 
 
 def _evaluate_proc(

@@ -40,6 +40,10 @@ Individual analysis DBs in `extracted_dbs/` contain per-function data:
 
 `extracted_code/{module}/file_info.json` has `function_summary` with class/method groupings. Useful for orientation but lacks assembly and detailed xref data.
 
+### Workspace Baseline Headers (optional)
+
+Before reconstructing structs from scratch, check `<workspace_root>/AGENTS.md` or pass `--discover-baseline-headers` (or explicit `--baseline-header <path>`) to `generate_header.py`. When baseline C headers exist under `tools/*/include/*.h`, `generate_header.py` parses their defined `struct`/`typedef struct` declarations (excluding forward declarations), includes them using normalized forward-slash `#include` paths, and omits duplicate struct bodies by default so the generated header compiles cleanly (pass `--emit-overlapping` to include overlapping bodies explicitly).
+
 ### Finding a Module DB
 
 Use the decompiled-code-extractor skill's `find_module_db.py` to locate a module's analysis DB:
@@ -118,6 +122,12 @@ python .claude/skills/reconstruct-types/scripts/generate_header.py extracted_dbs
 
 # From pre-computed JSON (output of scan_struct_fields.py --json)
 python .claude/skills/reconstruct-types/scripts/generate_header.py --from-json scan_results.json --output types.h
+
+# Auto-discover workspace baseline headers under tools/*/include/*.h (avoid redefining known structs)
+python .claude/skills/reconstruct-types/scripts/generate_header.py extracted_dbs/appinfo_dll_e98d25a9e8.db --all --discover-baseline-headers --output reconstructed_types.h
+
+# Explicit baseline header (repeatable) with --emit-overlapping opt-in
+python .claude/skills/reconstruct-types/scripts/generate_header.py --from-json scan_results.json --baseline-header tools/my_suite/include/types.h --emit-overlapping --json
 ```
 
 ## Workflows

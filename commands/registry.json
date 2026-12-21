@@ -253,6 +253,69 @@
       "parameters": "<module> [--type logic|memory|taint] [--reports <path1> <path2>]",
       "grind_loop": false,
       "workspace_protocol": false
+    },
+    "com-audit": {
+      "purpose": "AI-driven COM interface security audit: discover servers, group by risk tier, parallel adversarial analysis with skeptic verification",
+      "file": "com-audit.md",
+      "skills_used": ["com-security-audit", "decompiled-code-extractor", "map-attack-surface", "com-interface-analysis", "callgraph-tracer", "ai-memory-corruption-scanner"],
+      "agents_used": ["com-auditor", "security-auditor", "memory-corruption-scanner"],
+      "parameters": "<module> [function] [--depth N] [--group <risk_tier>] [--with-memory]",
+      "grind_loop": true,
+      "workspace_protocol": true
+    },
+    "rpc-audit": {
+      "purpose": "AI-driven RPC interface security audit: discover methods, group by auth level, parallel adversarial analysis with skeptic verification",
+      "file": "rpc-audit.md",
+      "skills_used": ["rpc-security-audit", "decompiled-code-extractor", "map-attack-surface", "rpc-interface-analysis", "callgraph-tracer", "ai-memory-corruption-scanner"],
+      "agents_used": ["rpc-auditor", "security-auditor", "memory-corruption-scanner"],
+      "parameters": "<module> [function] [--depth N] [--group <auth_level>] [--with-memory]",
+      "grind_loop": true,
+      "workspace_protocol": true
+    },
+    "winrt-audit": {
+      "purpose": "AI-driven WinRT interface security audit: discover servers, group by trust boundary, parallel adversarial analysis with skeptic verification",
+      "file": "winrt-audit.md",
+      "skills_used": ["winrt-security-audit", "decompiled-code-extractor", "map-attack-surface", "winrt-interface-analysis", "callgraph-tracer", "ai-memory-corruption-scanner"],
+      "agents_used": ["winrt-auditor", "security-auditor", "memory-corruption-scanner"],
+      "parameters": "<module> [function] [--depth N] [--group <trust_boundary>] [--with-memory]",
+      "grind_loop": true,
+      "workspace_protocol": true
+    },
+    "dispatch-audit": {
+      "purpose": "AI-driven security audit of internal dispatch table implementations: discover function-pointer tables, group handlers by table, launch joined foreground AI scanners per group, verify findings, write ranked report",
+      "file": "dispatch-audit.md",
+      "skills_used": ["dispatch-table-audit", "decompiled-code-extractor", "map-attack-surface", "callgraph-tracer", "ai-memory-corruption-scanner"],
+      "agents_used": ["dispatch-auditor", "security-auditor", "logic-scanner", "memory-corruption-scanner", "taint-scanner"],
+      "parameters": "<module> [--table <name>] [--from-function <name>] [--depth N] [--scanner memory|taint|logic|all|auto]",
+      "grind_loop": true,
+      "workspace_protocol": true
+    },
+    "lookup": {
+      "purpose": "Discover and invoke the active workspace offline identifier lookup CLI (tools/*/scripts/*_lookup.py) with normalized JSON output",
+      "file": "lookup.md",
+      "skills_used": ["workspace-lookup"],
+      "agents_used": [],
+      "parameters": "[--list-tools | --tool <path>] [--json] [-- <tool_args...>]",
+      "grind_loop": false,
+      "workspace_protocol": false
+    },
+    "build-agents-md": {
+      "purpose": "Generate, preview, or verify the workspace-root AGENTS.md context guide from actual workspace contents",
+      "file": "build-agents-md.md",
+      "skills_used": ["workspace-agents-md"],
+      "agents_used": [],
+      "parameters": "[--dry-run | --write [--force] | --check] [--workspace <path>] [--json]",
+      "grind_loop": false,
+      "workspace_protocol": false
+    },
+    "workflow-artifacts": {
+      "purpose": "Search and traverse scanner reports, audit findings, and workspace runs",
+      "file": "workflow-artifacts.md",
+      "skills_used": ["workflow-artifacts"],
+      "agents_used": [],
+      "parameters": "catalog | search [--function <name>] [--finding-id <id>] [--verdict <v>] [--bug-class <class>] [--store <store>] | show --finding-id <id>",
+      "grind_loop": false,
+      "workspace_protocol": false
     }
   }
 }

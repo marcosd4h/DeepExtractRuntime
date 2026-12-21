@@ -61,13 +61,17 @@ EXPECTED_SKILLS = [
 
 EXPECTED_AGENTS = [
     "code-lifter",
+    "com-auditor",
+    "dispatch-auditor",
     "logic-scanner",
     "memory-corruption-scanner",
     "re-analyst",
+    "rpc-auditor",
     "security-auditor",
     "taint-scanner",
     "triage-coordinator",
     "type-reconstructor",
+    "winrt-auditor",
 ]
 
 AGENTS_WITH_SCRIPTS = [

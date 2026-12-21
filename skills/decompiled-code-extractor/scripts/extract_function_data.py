@@ -38,10 +38,12 @@ from _common import (
     resolve_db_path,
 )
 from helpers import resolve_function, search_functions_by_pattern
+from helpers.db_paths import workspace_root_from_analysis_db
 from helpers.errors import ErrorCode, ScriptError, db_error_handler, emit_error, safe_parse_args
 from helpers.extract_payload import function_record_to_extract_dict, parse_slice_spec
 from helpers.individual_analysis_db.records import has_real_decompiled
 from helpers.json_output import emit_json
+from helpers.symbol_aliases import get_aliases_for_va
 
 
 def _format_json(obj: object) -> str:
@@ -115,11 +117,49 @@ def search_functions(db_path: str, pattern: str, *, as_json: bool = False) -> No
             print(f"\nUse --id <ID> to extract full data for a specific function.")
 
 
+def _resolve_external_aliases_for_func(func, db, db_path: str) -> list[dict]:
+    """Return read-only external symbol aliases for *func*, or ``[]`` when unavailable."""
+    ws_root = workspace_root_from_analysis_db(db_path)
+    if ws_root is None or getattr(func, "function_address", None) is None:
+        return []
+    module_name = ""
+    sha256: str | None = None
+    db_image_base: int | None = None
+    get_fi = getattr(db, "get_file_info", None)
+    if callable(get_fi):
+        try:
+            fi = get_fi()
+        except Exception:
+            fi = None
+        if fi is not None:
+            module_name = str(getattr(fi, "file_name", "") or "").strip()
+            raw_sha = getattr(fi, "sha256_hash", None)
+            if isinstance(raw_sha, str) and raw_sha.strip():
+                sha256 = raw_sha.strip().lower()
+            raw_base = getattr(fi, "ida_image_base", None)
+            if raw_base is None:
+                raw_base = getattr(fi, "pe_image_base", None)
+            if isinstance(raw_base, int) and not isinstance(raw_base, bool):
+                db_image_base = (raw_base & 0xFFFFFFFFFFFFFFFF) if raw_base < 0 else raw_base
+    if not module_name:
+        stem = Path(db_path).stem
+        parts = stem.rsplit("_", 1)
+        module_name = parts[0] if len(parts) == 2 and len(parts[1]) in (10, 16) else stem
+    return get_aliases_for_va(
+        func.function_address,
+        module_name,
+        ws_root,
+        module_sha256=sha256,
+        db_image_base=db_image_base,
+    )
+
+
 def _build_function_dict(
     func,
     db_path: str,
     *,
     slice_range: tuple[int, int] | None = None,
+    external_aliases: list[dict] | None = None,
 ) -> dict:
     """Build a JSON-serialisable dict with all lifting data for a function."""
     result = function_record_to_extract_dict(
@@ -128,6 +168,8 @@ def _build_function_dict(
         strip_has_canary=True,
     )
     result["db_path"] = db_path
+    if external_aliases:
+        result["external_aliases"] = external_aliases
     return result
 
 
@@ -166,7 +208,13 @@ def extract_function(
 
             assert func is not None
 
-            data = _build_function_dict(func, db_path, slice_range=slice_range)
+            external_aliases = _resolve_external_aliases_for_func(func, db, db_path)
+            data = _build_function_dict(
+                func,
+                db_path,
+                slice_range=slice_range,
+                external_aliases=external_aliases,
+            )
             if as_json:
                 emit_json(data)
                 return
@@ -175,6 +223,14 @@ def extract_function(
         print(f"{'#' * 80}")
         print(f"  FUNCTION DATA FOR LIFTING")
         print(f"  Function: {func.function_name}")
+        if external_aliases:
+            alias_str = ", ".join(
+                f"{a['name']} ({a['kind']} {a['code']})" if a.get("kind") and a.get("code")
+                else f"{a['name']} ({a['kind']})" if a.get("kind")
+                else a["name"]
+                for a in external_aliases
+            )
+            print(f"  External Aliases: {alias_str}")
         print(f"  ID: {func.function_id}")
         addr = _fmt_addr(func.function_address)
         end_addr = _fmt_addr(func.function_end_address)

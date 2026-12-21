@@ -144,6 +144,8 @@ Look up, search, filter, and batch-resolve functions.
 |-----------|--------|--------|
 | Resolve by name or ID | `resolve_function(db, name_or_id)` | `function_resolver` |
 | Search by regex pattern | `search_functions_by_pattern(db, pattern)` | `function_resolver` |
+| External symbol alias lookup | `load_module_symbol_aliases()`, `resolve_alias_to_vas()`, `get_aliases_for_va()` | `symbol_aliases` |
+| Normalize module stem | `normalize_module_stem(name)` | `module_name` |
 | Load function index from JSON | `load_function_index_for_db(db_path)` | `function_index` |
 | Lookup in index | `lookup_function(index, name)` | `function_index` |
 | Batch resolve multiple functions | `batch_resolve_functions(db, ids)` | `batch_operations` |
@@ -180,6 +182,7 @@ Build, traverse, and query directed call graphs.
 | Strongly connected components | `graph.strongly_connected_components()` | `callgraph` |
 | Cross-module graph | `CrossModuleGraph(...)` | `cross_module_graph` |
 | Module resolver for xrefs | `ModuleResolver(...)` | `cross_module_graph` |
+| Classify callgraph node (app/lib/thunk) | `classify_callgraph_node(name, entry)` | `callgraph_classify` |
 
 ### Module Profiles
 
@@ -287,6 +290,26 @@ servers. Handles folder-name-to-filename normalization via `file_info.json`.
 | Symbol | Type | Description |
 |--------|------|-------------|
 | `discover_workspace_ipc_servers(ipc_types)` | function | Intersect workspace modules with IPC indexes; returns per-type results with access contexts and summary counts |
+
+### IPC Security Audit and Dispatch Discovery
+
+Shared infrastructure for COM, RPC, WinRT, and dispatch-table security audits.
+
+| Operation | Helper | Module |
+|-----------|--------|--------|
+| Shared IPC audit graph, preload & worklist | `discover_ipc_entry_points()`, `build_group_callgraph()`, `preload_code()`, `match_vulnerability_patterns()`, `deduplicate_must_analyze_worklist()` | `ipc_audit_common` |
+| Method auth-level & indirect dangerous call analysis | `analyze_method_security_deep()`, `analyze_method_security_shallow()`, `infer_auth_level()`, `detect_indirect_dangerous_calls()` | `security_patterns` |
+| Structural dispatch table & slot discovery | `discover_dispatch_tables()`, `resolve_dispatch_slots()`, `find_dispatch_sites()`, `emit_handlers_for_tables()` | `dispatch_table_discovery` |
+
+### Assembly & Field Lifecycle Verification
+
+Deterministic assembly-level verification helpers for AI scanners and manual audits.
+
+| Operation | Helper | Module |
+|-----------|--------|--------|
+| Verify cited assembly instructions exist verbatim | `instruction_in_assembly()`, `instruction_fragments()`, `normalize_hex_variants()` | `assembly_citation` |
+| Function-scoped struct field lifecycle trace | `trace_field_lifecycle()` (`python .claude/helpers/data_flow_tracer.py`) | `data_flow_tracer` |
+| Module-wide struct field lifecycle trace | `trace_field_lifecycle()` (`python .claude/helpers/field_lifecycle_tracer.py`) | `field_lifecycle_tracer` |
 
 ### Error Handling and Output
 
@@ -430,6 +453,9 @@ Multi-step workflow handoff and agent orchestration.
 | Resolve session ID | `resolve_session_id(stdin_data)` | `session_utils` |
 | Resolve hook `(workspace_root, agent_dir)` | `resolve_hook_workspace_and_agent(stdin_data, default_agent_dir)` | `session_utils` |
 | Get scratchpad path | `scratchpad_path(session_id, agent_dir=None)` | `session_utils` |
+| Manage grind-loop scratchpad lifecycle | `create_scratchpad()`, `update_scratchpad()`, `close_scratchpad()`, `registered_scratchpad_path()` | `scratchpad` |
+| Chunked base64 staging & atomic write | `load_b64_parts()`, `finalize_parts()`, `abort_staging()`, `exec_and_write_json()` | `write_large_file` |
+| Read-only workflow artifact index | `catalog_workflow_artifacts()`, `search_workflow_artifacts()`, `show_workflow_artifact()` | `workflow_artifacts` |
 | Agent base class | `AgentBase` | `agent_common` |
 | Agent orchestrator | `AgentOrchestrator` | `agent_common` |
 | Hierarchical config loader | `load_config()` | `config` |
@@ -460,6 +486,10 @@ Run directly from the command line (not imported as modules):
 | `select_backward_traces.py` | Select backward trace targets for /audit Step 3c | `python .claude/helpers/select_backward_traces.py --dossier <path> [--extract-callee <path>] [--json]` |
 | `json_extract.py` | Extract specific keys or search within large JSON files (auto-unwraps workspace envelopes) | `python .claude/helpers/json_extract.py <file> <key> [--grep <pattern>] [--keys] [--raw]` |
 | `ipc_index_inspect.py` | Diagnose IPC index state: COM/RPC/WinRT server counts, module attribution, edge counts, generic-host check | `python .claude/helpers/ipc_index_inspect.py --summary \| --com \| --rpc \| --winrt [--module <name>] \| --edges \| --check-hosts [--json]` |
+| `data_flow_tracer.py` | Function-scoped struct field lifecycle tracer over assembly operands and DB xrefs | `python .claude/helpers/data_flow_tracer.py <db> --function <name> --field-offset 0x108 [--json]` |
+| `field_lifecycle_tracer.py` | Module-wide struct field lifecycle tracer (writes, reads, NULL-assignments across all functions) | `python .claude/helpers/field_lifecycle_tracer.py <db> --field-offset 0x600 [--json]` |
+| `write_large_file.py` | Stage chunked base64 parts and atomically finalize large workspace outputs | `python .claude/helpers/write_large_file.py finalize --staging-dir <dir> --out <path> [--json]` |
+| `workflow_artifacts.py` | Catalog, search, and show durable scanner reports, finding ledgers, and workspace runs | `python .claude/helpers/workflow_artifacts.py catalog \| search \| show [--json]` |
 
 > **Programmatic search**: Skill scripts that need to combine search with other
 > logic should import `run_search` directly instead of spawning a subprocess:

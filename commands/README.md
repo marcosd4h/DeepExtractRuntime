@@ -40,7 +40,14 @@ Documentation: https://cursor.com/docs/context/commands
 | `/winrt`             | `winrt.md`             | WinRT analysis: enumerate server classes, map privilege-boundary attack surface, audit security, classify entry points, find EoP targets |
 | `/com`               | `com.md`               | COM analysis: enumerate servers by module/CLSID, map privilege-boundary attack surface, audit security (permissions, elevation, DCOM), classify entry points, find EoP/UAC bypass targets |
 | `/pipeline`          | `pipeline.md`        | Run, validate, or inspect headless batch analysis pipelines from YAML definitions            |
-| `/compare-scans`   | `compare-scans.md`   | Compare findings across AI scan reports: recurring, new, missed, severity/verdict changes |
+| `/compare-scans`     | `compare-scans.md`   | Compare findings across AI scan reports: recurring, new, missed, severity/verdict changes    |
+| `/com-audit`         | `com-audit.md`       | AI-driven COM interface security audit: risk-tier grouping, parallel analysis, skeptic verification |
+| `/rpc-audit`         | `rpc-audit.md`       | AI-driven RPC interface security audit: auth-level grouping, parallel analysis, skeptic verification |
+| `/winrt-audit`       | `winrt-audit.md`     | AI-driven WinRT interface security audit: trust-boundary grouping, parallel analysis, skeptic verification |
+| `/dispatch-audit`    | `dispatch-audit.md`  | AI-driven dispatch table security audit: discover function-pointer tables, per-table analysis, skeptic verification |
+| `/lookup`            | `lookup.md`          | Discover and invoke workspace offline identifier lookup CLIs (`tools/*/scripts/*_lookup.py`) |
+| `/build-agents-md`   | `build-agents-md.md` | Generate, preview, or verify workspace-root AGENTS.md context guide from workspace contents  |
+| `/workflow-artifacts` | `workflow-artifacts.md` | Search and traverse durable AI scanner reports, findings, and workspace runs              |
 
 ## Command Decision Tree
 
@@ -572,6 +579,84 @@ Examples:
 
 ---
 
+### `/com-audit` -- AI COM Interface Security Audit
+
+**Input**: `/com-audit <module> [function] [--depth N] [--group <risk_tier>] [--with-memory]`
+
+**What it does**: Builds a COM threat model (`build_com_threat_model.py`), prepares per-risk-tier callgraphs (`prepare_com_audit_context.py`), runs triage + parallel `com-auditor` group analysis + independent `security-auditor` skeptic verification, and writes a ranked report with `.findings.json` companion.
+
+**Agents used**: com-auditor, security-auditor, memory-corruption-scanner (optional, for `--with-memory`)
+
+**Skills used**: com-security-audit, decompiled-code-extractor, map-attack-surface, com-interface-analysis, callgraph-tracer, ai-memory-corruption-scanner
+
+---
+
+### `/rpc-audit` -- AI RPC Interface Security Audit
+
+**Input**: `/rpc-audit <module> [function] [--depth N] [--group <auth_level>] [--with-memory]`
+
+**What it does**: Builds an RPC threat model (`build_rpc_threat_model.py`), prepares per-auth-level callgraphs (`prepare_rpc_audit_context.py`), runs triage + parallel `rpc-auditor` group analysis + independent `security-auditor` skeptic verification, and writes a ranked report with `.findings.json` companion.
+
+**Agents used**: rpc-auditor, security-auditor, memory-corruption-scanner (optional, for `--with-memory`)
+
+**Skills used**: rpc-security-audit, decompiled-code-extractor, map-attack-surface, rpc-interface-analysis, callgraph-tracer, ai-memory-corruption-scanner
+
+---
+
+### `/winrt-audit` -- AI WinRT Interface Security Audit
+
+**Input**: `/winrt-audit <module> [function] [--depth N] [--group <trust_boundary>] [--with-memory]`
+
+**What it does**: Builds a WinRT threat model (`build_winrt_threat_model.py`), prepares per-trust-boundary callgraphs (`prepare_winrt_audit_context.py`), runs triage + parallel `winrt-auditor` group analysis + independent `security-auditor` skeptic verification, and writes a ranked report with `.findings.json` companion.
+
+**Agents used**: winrt-auditor, security-auditor, memory-corruption-scanner (optional, for `--with-memory`)
+
+**Skills used**: winrt-security-audit, decompiled-code-extractor, map-attack-surface, winrt-interface-analysis, callgraph-tracer, ai-memory-corruption-scanner
+
+---
+
+### `/dispatch-audit` -- AI Dispatch Table Security Audit
+
+**Input**: `/dispatch-audit <module> [--table <name>] [--from-function <name>] [--depth N] [--scanner memory|taint|logic|all|auto]`
+
+**What it does**: Discovers internal function-pointer dispatch tables (`build_dispatch_threat_model.py`), prepares per-table callgraph context (`prepare_dispatch_audit_context.py`), triages and scans each table via `dispatch-auditor` and specialist scanners with independent skeptic verification, and writes a ranked report with `.findings.json` companion.
+
+**Agents used**: dispatch-auditor, security-auditor, logic-scanner, memory-corruption-scanner, taint-scanner
+
+**Skills used**: dispatch-table-audit, decompiled-code-extractor, map-attack-surface, callgraph-tracer, ai-memory-corruption-scanner
+
+---
+
+### `/lookup` -- Workspace Identifier Lookup
+
+**Input**: `/lookup [--list-tools | --tool <path>] [--json] [-- <tool_args...>]`
+
+**What it does**: Invokes `.claude/skills/workspace-lookup/scripts/run_lookup.py` to discover and run workspace-local offline identifier lookup CLIs (`tools/*/scripts/*_lookup.py`) for IOCTLs, status codes, pool tags, and GUIDs, falling back to `/search` if none exist.
+
+**Skills used**: workspace-lookup
+
+---
+
+### `/build-agents-md` -- Build Workspace AGENTS.md
+
+**Input**: `/build-agents-md [--dry-run | --write [--force] | --check] [--workspace <path>] [--json]`
+
+**What it does**: Invokes `.claude/skills/workspace-agents-md/scripts/build_agents_md.py` to generate, preview, or verify a workspace-root AGENTS.md context guide summarizing modules, docs, reports, findings, and local tools while preserving custom sections.
+
+**Skills used**: workspace-agents-md
+
+---
+
+### `/workflow-artifacts` -- Search Durable Workflow Artifacts
+
+**Input**: `/workflow-artifacts catalog | search [--function <name>] [--finding-id <id>] [--verdict <v>] [--bug-class <class>] [--store <store>] | show --finding-id <id>`
+
+**What it does**: Invokes `.claude/skills/workflow-artifacts/scripts/query_artifacts.py` (`helpers/workflow_artifacts.py`) to catalog, search, and traverse durable AI scanner reports, findings, and workspace runs without scanning loose scratch files.
+
+**Skills used**: workflow-artifacts
+
+---
+
 ## Design
 
 ### Hybrid Skill References
@@ -597,6 +682,10 @@ The current registry marks these commands as grind-loop workflows:
 - `/hunt-execute`
 - `/batch-audit`
 - `/scan`
+- `/com-audit`
+- `/rpc-audit`
+- `/winrt-audit`
+- `/dispatch-audit`
 
 These commands create a session-scoped scratchpad at
 `.claude/hooks/scratchpads/{session_id}.md`. Scratchpads are runtime-generated
@@ -744,7 +833,14 @@ No two commands are redundant -- each occupies a distinct point on the depth/bre
   diff.md                   # /diff
   prioritize.md             # /prioritize
   rpc.md                    # /rpc
+  rpc-audit.md              # /rpc-audit
   winrt.md                  # /winrt
+  winrt-audit.md            # /winrt-audit
   com.md                    # /com
+  com-audit.md              # /com-audit
+  dispatch-audit.md         # /dispatch-audit
   pipeline.md               # /pipeline
+  lookup.md                 # /lookup
+  build-agents-md.md        # /build-agents-md
+  workflow-artifacts.md     # /workflow-artifacts
 ```

@@ -72,6 +72,34 @@
       "entry_scripts": [],
       "skills_used": ["ai-taint-scanner", "decompiled-code-extractor", "map-attack-surface"],
       "json_output": true
+    },
+    "com-auditor": {
+      "purpose": "AI-driven COM interface security auditor for logical exploitation: elevation bypass, marshalling abuse, activation permissions, cross-apartment attacks",
+      "type": "analyst",
+      "entry_scripts": [],
+      "skills_used": ["com-security-audit", "decompiled-code-extractor", "map-attack-surface", "com-interface-analysis", "callgraph-tracer"],
+      "json_output": true
+    },
+    "rpc-auditor": {
+      "purpose": "AI-driven RPC interface security auditor for logical exploitation: impersonation, access checks, confused deputy, NTLM coercion",
+      "type": "analyst",
+      "entry_scripts": [],
+      "skills_used": ["rpc-security-audit", "decompiled-code-extractor", "map-attack-surface", "rpc-interface-analysis", "callgraph-tracer"],
+      "json_output": true
+    },
+    "winrt-auditor": {
+      "purpose": "AI-driven WinRT interface security auditor for logical exploitation: trust-level bypass, capability enforcement, broker escape, activation filter analysis",
+      "type": "analyst",
+      "entry_scripts": [],
+      "skills_used": ["winrt-security-audit", "decompiled-code-extractor", "map-attack-surface", "winrt-interface-analysis", "callgraph-tracer"],
+      "json_output": true
+    },
+    "dispatch-auditor": {
+      "purpose": "AI-driven dispatch table security auditor that analyzes function-pointer table handlers for size/write mismatches, selector bounds bypass, cross-slot validation asymmetry, and parser state errors",
+      "type": "analyst",
+      "entry_scripts": [],
+      "skills_used": ["dispatch-table-audit", "decompiled-code-extractor", "map-attack-surface", "callgraph-tracer"],
+      "json_output": true
     }
   }
 }

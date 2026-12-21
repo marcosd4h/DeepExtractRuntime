@@ -69,6 +69,16 @@ perform, do not report it.
 |--------|---------|
 | `.claude/skills/map-attack-surface/scripts/discover_entrypoints.py <db_path> --json` | All entry points with RPC/COM/export metadata |
 
+### Verification & Output Helpers
+
+| Script / Helper | Purpose |
+|-----------------|---------|
+| `.claude/helpers/data_flow_tracer.py <db_path> --function "<name>" --field-offset <offset> --json` | Trace struct field writes, reads, and propagation across function boundaries via assembly `[reg+offset]` analysis |
+| `.claude/helpers/field_lifecycle_tracer.py <db_path> --field-offset <offset> --json` | Module-wide scan for ALL writers, readers, and nullers of `[reg+offset]` to verify whether a mutated field reaches a downstream consumer |
+| `.claude/helpers/assembly_citation.py` | Shared assembly citation verifier (`instruction_in_assembly`, `normalize_hex_variants`) validating verbatim `assembly_confirmation` citations against `assembly_code` |
+| `.claude/helpers/write_large_file.py --path <output_path> --print-staging-dir --json` | Stage base64 chunks and atomically finalize large scan outputs (`--parts-dir <dir> --total <N> --finalize --json`) without payload truncation |
+| `.claude/helpers/scratchpad.py` | Session-correlated grind-loop scratchpad lifecycle (`create_scratchpad`, `update_scratchpad`, `close_scratchpad`) |
+
 ## How to Navigate the Callgraph
 
 1. Read the callgraph JSON from workspace. This is your map.
@@ -287,6 +297,30 @@ Before reporting any finding, validate all four:
 4. **EXPLOITABILITY**: Describe the specific attacker action (RPC call with
    parameters, COM method invocation, API arguments) and the resulting
    unauthorized operation and impact.
+
+**Mandatory Verification & Discipline Gates:**
+
+Apply these workspace rules and deterministic helpers before emitting any finding:
+
+- **Assembly verification of security constants** (`.claude/rules/assembly-verify-security-constants.md`):
+  Confirm access masks, privilege bits, error codes, and comparison operators
+  directly in `assembly_code` rather than trusting Hex-Rays literals. Every
+  `evidence.assembly_confirmation` instruction must match verbatim under
+  `.claude/helpers/assembly_citation.py` (`instruction_in_assembly`).
+- **Premise verification** (`.claude/rules/premise-verification.md`):
+  Verify every assumption about shared state or struct fields with
+  `.claude/helpers/data_flow_tracer.py` (cross-function field trace) and
+  `.claude/helpers/field_lifecycle_tracer.py` (module-wide readers/writers/nullers)
+  before claiming a state-machine or confused-deputy flaw.
+- **Reachability traps & hard gate** (`.claude/rules/reachability-trap-taxonomy.md`,
+  `.claude/rules/trigger-reachability-hard-gate.md`):
+  Check for reachability traps (caller-enforced gates, impossible branch
+  conjunctions, write-only fields with zero readers) and drop any candidate
+  that fails the trigger-reachability hard gate.
+- **Large outputs & scratchpads**:
+  When writing large JSON finding bundles, stage and finalize via
+  `.claude/helpers/write_large_file.py`. When running multi-step grind-loop
+  scans, track progress with `.claude/helpers/scratchpad.py`.
 
 **Loop prevention:** Track functions analyzed per entry point. If you analyze
 the same function 3+ times without new findings, stop and move to a different

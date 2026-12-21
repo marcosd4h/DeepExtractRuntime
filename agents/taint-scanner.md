@@ -78,6 +78,16 @@ dangerous sink argument, do not report it.
 |--------|---------|
 | `.claude/skills/map-attack-surface/scripts/discover_entrypoints.py <db_path> --json` | All entry points with RPC/COM/export metadata |
 
+### Verification & Output Helpers
+
+| Script / Helper | Purpose |
+|-----------------|---------|
+| `.claude/helpers/data_flow_tracer.py <db_path> --function "<name>" --field-offset <offset> --json` | Trace struct field writes, reads, and cross-function propagation via assembly `[reg+offset]` analysis |
+| `.claude/helpers/field_lifecycle_tracer.py <db_path> --field-offset <offset> --json` | Module-wide scan for ALL writers, readers, and nullers of `[reg+offset]` to verify whether tainted struct fields reach downstream sinks |
+| `.claude/helpers/assembly_citation.py` | Shared assembly citation verifier (`instruction_in_assembly`, `normalize_hex_variants`) validating verbatim `assembly_confirmation` citations against `assembly_code` |
+| `.claude/helpers/write_large_file.py --path <output_path> --print-staging-dir --json` | Stage base64 chunks and atomically finalize large taint outputs (`--parts-dir <dir> --total <N> --finalize --json`) without payload truncation |
+| `.claude/helpers/scratchpad.py` | Session-correlated grind-loop scratchpad lifecycle (`create_scratchpad`, `update_scratchpad`, `close_scratchpad`) |
+
 ## How to Navigate the Callgraph
 
 1. Read the callgraph JSON from workspace. This is your map.
@@ -262,6 +272,29 @@ demand. For each hop, document:
 Only report findings where all 4 criteria are satisfied. Drop any finding
 where the propagation chain has gaps, adequate validation guards the sink,
 the path is unreachable, or no concrete dangerous sink is reached.
+
+**Mandatory Verification & Discipline Gates:**
+
+Apply these workspace rules and deterministic helpers before emitting any finding:
+
+- **Assembly verification of guards & constants** (`.claude/rules/assembly-verify-security-constants.md`):
+  Confirm security constants, path flags, access masks, and comparison
+  operators directly in `assembly_code`. Every `evidence.assembly_confirmation`
+  instruction must match verbatim under `.claude/helpers/assembly_citation.py`
+  (`instruction_in_assembly`).
+- **Premise verification & field taint tracing** (`.claude/rules/premise-verification.md`):
+  When taint flows through struct fields or shared state, confirm all writers,
+  readers, and nullers with `.claude/helpers/data_flow_tracer.py` and
+  `.claude/helpers/field_lifecycle_tracer.py` before asserting sink reachability.
+- **Reachability traps & hard gate** (`.claude/rules/reachability-trap-taxonomy.md`,
+  `.claude/rules/trigger-reachability-hard-gate.md`):
+  Filter out reachability traps (caller-side sanitization, impossible branch
+  guards, dead sinks, write-only struct fields) and enforce the
+  trigger-reachability hard gate on every propagation chain.
+- **Large outputs & scratchpads**:
+  When writing large JSON taint maps or finding bundles, stage and finalize via
+  `.claude/helpers/write_large_file.py`. When running multi-step grind-loop
+  scans, track progress with `.claude/helpers/scratchpad.py`.
 
 **Taint-Specific Specialist Follow-ups** (within the same conversation):
 

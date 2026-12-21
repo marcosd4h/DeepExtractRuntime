@@ -117,7 +117,7 @@
         {"script": "list_types.py", "accepts": {"db_path": "required", "--with-vtables": "flag", "--json": "optional"}},
         {"script": "extract_class_hierarchy.py", "accepts": {"db_path": "required", "--class": "optional", "--json": "optional"}},
         {"script": "scan_struct_fields.py", "accepts": {"db_path": "required", "--class": "optional", "--function": "optional", "--all-classes": "flag", "--json": "flag", "--app-only": "flag", "--no-cache": "flag"}},
-        {"script": "generate_header.py", "accepts": {"db_path": "required", "--class": "optional", "--all": "flag", "--from-json": "optional", "--output": "optional"}}
+        {"script": "generate_header.py", "accepts": {"db_path": "optional", "--class": "optional", "--all": "flag", "--from-json": "optional", "--output": "optional", "--baseline-header": "optional", "--discover-baseline-headers": "flag", "--workspace-root": "optional", "--emit-overlapping": "flag", "--json": "flag"}}
       ],
       "depends_on": ["decompiled-code-extractor"],
       "cacheable": true,
@@ -224,6 +224,84 @@
         {"script": "find_com_privesc.py", "accepts": {"--context": "optional", "--top": "optional", "--include-uac": "flag", "--json": "flag"}}
       ],
       "depends_on": ["decompiled-code-extractor", "map-attack-surface"],
+      "cacheable": false,
+      "json_output": true
+    },
+    "com-security-audit": {
+      "purpose": "AI-driven COM interface security audit: group methods by risk tier, build per-group callgraphs, launch joined foreground adversarial analysis",
+      "type": "security",
+      "entry_scripts": [
+        {"script": "build_com_threat_model.py", "accepts": {"db_path": "required", "--json": "flag"}},
+        {"script": "prepare_com_audit_context.py", "accepts": {"db_path": "required", "--function": "optional", "--depth": "optional", "--with-code": "flag", "--threat-model-path": "optional", "--json": "flag"}},
+        {"script": "_security_analysis.py", "accepts": {}, "note": "Internal shared module, not a standalone CLI script"}
+      ],
+      "depends_on": ["decompiled-code-extractor", "map-attack-surface", "com-interface-analysis", "callgraph-tracer"],
+      "cacheable": false,
+      "json_output": true
+    },
+    "rpc-security-audit": {
+      "purpose": "AI-driven RPC interface security audit: group methods by auth level, build per-group callgraphs, launch joined foreground adversarial analysis",
+      "type": "security",
+      "entry_scripts": [
+        {"script": "build_rpc_threat_model.py", "accepts": {"db_path": "required", "--json": "flag"}},
+        {"script": "prepare_rpc_audit_context.py", "accepts": {"db_path": "required", "--function": "optional", "--depth": "optional", "--with-code": "flag", "--threat-model-path": "optional", "--json": "flag"}},
+        {"script": "_security_analysis.py", "accepts": {}, "note": "Internal shared module, not a standalone CLI script"},
+        {"script": "_callback_decode.py", "accepts": {}, "note": "Internal module: decode RPC security callback opnum-range access policies"}
+      ],
+      "depends_on": ["decompiled-code-extractor", "map-attack-surface", "rpc-interface-analysis", "callgraph-tracer"],
+      "cacheable": false,
+      "json_output": true
+    },
+    "winrt-security-audit": {
+      "purpose": "AI-driven WinRT interface security audit: group methods by trust boundary, build per-group callgraphs, launch joined foreground adversarial analysis",
+      "type": "security",
+      "entry_scripts": [
+        {"script": "build_winrt_threat_model.py", "accepts": {"db_path": "required", "--json": "flag"}},
+        {"script": "prepare_winrt_audit_context.py", "accepts": {"db_path": "required", "--function": "optional", "--depth": "optional", "--with-code": "flag", "--threat-model-path": "optional", "--json": "flag"}},
+        {"script": "_security_analysis.py", "accepts": {}, "note": "Internal shared module, not a standalone CLI script"}
+      ],
+      "depends_on": ["decompiled-code-extractor", "map-attack-surface", "winrt-interface-analysis", "callgraph-tracer"],
+      "cacheable": false,
+      "json_output": true
+    },
+    "dispatch-table-audit": {
+      "purpose": "AI-driven dispatch table security audit: discover function-pointer tables, group handlers, build per-table callgraphs with synthetic dispatch edges",
+      "type": "security",
+      "entry_scripts": [
+        {"script": "build_dispatch_threat_model.py", "accepts": {"db_path": "required", "--json": "flag", "--workspace-dir": "optional", "--workspace-step": "optional"}},
+        {"script": "prepare_dispatch_audit_context.py", "accepts": {"db_path": "required", "--depth": "optional", "--with-code": "flag", "--threat-model-path": "optional", "--from-function": "optional", "--table": "optional", "--json": "flag", "--workspace-dir": "optional", "--workspace-step": "optional"}}
+      ],
+      "depends_on": ["decompiled-code-extractor", "map-attack-surface", "callgraph-tracer"],
+      "cacheable": false,
+      "json_output": true
+    },
+    "workspace-lookup": {
+      "purpose": "Discover and invoke workspace-local offline identifier lookup CLIs (tools/*/scripts/*_lookup.py) with normalized JSON envelope output",
+      "type": "analysis",
+      "entry_scripts": [
+        {"script": "run_lookup.py", "accepts": {"--tool": "optional", "--workspace": "optional", "--list-tools": "flag", "--timeout": "optional", "--json": "flag"}}
+      ],
+      "depends_on": [],
+      "cacheable": false,
+      "json_output": true
+    },
+    "workspace-agents-md": {
+      "purpose": "Generate or refresh a workspace-root AGENTS.md guide indexing workspace docs, prior reports, scanner runs, tracked findings, and local tools",
+      "type": "meta",
+      "entry_scripts": [
+        {"script": "build_agents_md.py", "accepts": {"--dry-run": "flag", "--write": "flag", "--check": "flag", "--force": "flag", "--workspace": "optional", "--output": "optional", "--json": "flag"}}
+      ],
+      "depends_on": [],
+      "cacheable": false,
+      "json_output": true
+    },
+    "workflow-artifacts": {
+      "purpose": "Search and traverse scanner reports, finding ledgers, validation records, and workspace runs",
+      "type": "analysis",
+      "entry_scripts": [
+        {"script": "query_artifacts.py", "accepts": {"catalog": "optional", "search": "optional", "show": "optional", "--root": "optional", "--store": "optional", "--kind": "optional", "--function": "optional", "--finding-id": "optional", "--verdict": "optional", "--bug-class": "optional", "--module": "optional", "--text": "optional", "--limit": "optional", "--json": "flag"}}
+      ],
+      "depends_on": [],
       "cacheable": false,
       "json_output": true
     }

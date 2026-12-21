@@ -19,6 +19,18 @@ Modules:
     workspace_bootstrap -- Convenience wrappers for workspace step setup (prepare_step, complete_step)
     sql_utils           -- SQL LIKE escaping (escape_like, LIKE_ESCAPE), used by
                            individual_analysis_db and analyzed_files_db
+    ipc_audit_common    -- Shared IPC security audit helpers (COM/RPC/WinRT/dispatch)
+    security_patterns   -- Security pattern analysis (auth checks, dangerous indirect calls)
+    dispatch_table_discovery -- Structural dispatch table & slot discovery
+    callgraph_classify  -- Callgraph node classification (app vs library/CRT/thunk)
+    symbol_aliases      -- External symbol alias loading and VA resolution
+    module_name         -- Canonical module stem normalization
+    scratchpad          -- Session-correlated grind-loop scratchpad lifecycle
+    assembly_citation   -- Assembly instruction citation verification helpers
+    data_flow_tracer    -- Function-scoped struct field lifecycle tracer (CLI + library)
+    field_lifecycle_tracer -- Module-wide struct field lifecycle tracer (CLI + library)
+    write_large_file    -- Chunked base64 staging and atomic write helper (CLI + library)
+    workflow_artifacts  -- Read-only workflow artifact catalog/search/show (CLI + library)
 
 Standalone scripts:
     unified_search.py   -- Multi-dimension search across a module DB.
@@ -401,6 +413,74 @@ _LAZY_IMPORTS: dict[str, tuple[str, str | None]] = {
     "SOURCE_SEVERITY": (".taint_helpers", None),
     "TRUST_LEVELS": (".taint_helpers", None),
     "TRUST_LEVEL_RANK": (".taint_helpers", None),
+    # ipc_audit_common
+    "build_group_callgraph": (".ipc_audit_common", None),
+    "build_handler_delegation_map": (".ipc_audit_common", None),
+    "deduplicate_must_analyze_worklist": (".ipc_audit_common", None),
+    "detect_global_access_check_flags": (".ipc_audit_common", None),
+    "detect_thin_wrappers": (".ipc_audit_common", None),
+    "discover_ipc_entry_points": (".ipc_audit_common", None),
+    "expand_dangerous_helper_callers": (".ipc_audit_common", None),
+    "extract_service_invariants": (".ipc_audit_common", None),
+    "is_delay_load_stub": (".ipc_audit_common", None),
+    "load_classification_summary": (".ipc_audit_common", None),
+    "load_module_metadata": (".ipc_audit_common", None),
+    "match_vulnerability_patterns": (".ipc_audit_common", None),
+    "preload_code": (".ipc_audit_common", None),
+    "preload_cross_module_code": (".ipc_audit_common", None),
+    "resolve_dispatch_table_opnums": (".ipc_audit_common", None),
+    "subdivide_large_group": (".ipc_audit_common", None),
+    # security_patterns
+    "analyze_method_security_deep": (".security_patterns", None),
+    "analyze_method_security_shallow": (".security_patterns", None),
+    "build_indirect_call_map": (".security_patterns", None),
+    "detect_indirect_dangerous_calls": (".security_patterns", None),
+    "extract_callee_names": (".security_patterns", None),
+    "infer_auth_level": (".security_patterns", None),
+    # dispatch_table_discovery
+    "DispatchIndexPolicy": (".dispatch_table_discovery", None),
+    "DispatchSite": (".dispatch_table_discovery", None),
+    "DispatchSlot": (".dispatch_table_discovery", None),
+    "DispatchTable": (".dispatch_table_discovery", None),
+    "discover_dispatch_tables": (".dispatch_table_discovery", None),
+    "emit_handlers_for_tables": (".dispatch_table_discovery", None),
+    "find_dispatch_sites": (".dispatch_table_discovery", None),
+    "resolve_dispatch_slots": (".dispatch_table_discovery", None),
+    # callgraph_classify
+    "classify_callgraph_node": (".callgraph_classify", None),
+    # symbol_aliases
+    "ModuleAliasTable": (".symbol_aliases", None),
+    "SymbolAlias": (".symbol_aliases", None),
+    "get_aliases_for_va": (".symbol_aliases", None),
+    "invalidate_symbol_alias_cache": (".symbol_aliases", None),
+    "load_module_symbol_aliases": (".symbol_aliases", None),
+    "resolve_alias_to_vas": (".symbol_aliases", None),
+    # module_name
+    "normalize_module_stem": (".module_name", None),
+    # scratchpad
+    "create_scratchpad": (".scratchpad", None),
+    "update_scratchpad": (".scratchpad", None),
+    "close_scratchpad": (".scratchpad", None),
+    "resolve_session_id_for_scratchpad": (".scratchpad", None),
+    "registered_scratchpad_path": (".scratchpad", None),
+    # assembly_citation
+    "instruction_fragments": (".assembly_citation", None),
+    "instruction_in_assembly": (".assembly_citation", None),
+    "normalize_hex_variants": (".assembly_citation", None),
+    # data_flow_tracer
+    "trace_function_field_lifecycle": (".data_flow_tracer", "trace_field_lifecycle"),
+    # field_lifecycle_tracer
+    "trace_field_lifecycle": (".field_lifecycle_tracer", None),
+    # write_large_file
+    "abort_staging": (".write_large_file", None),
+    "confine_path": (".write_large_file", None),
+    "exec_and_write_json": (".write_large_file", None),
+    "finalize_parts": (".write_large_file", None),
+    "load_b64_parts": (".write_large_file", None),
+    # workflow_artifacts
+    "catalog_workflow_artifacts": (".workflow_artifacts", None),
+    "search_workflow_artifacts": (".workflow_artifacts", None),
+    "show_workflow_artifact": (".workflow_artifacts", None),
 }
 # Standalone CLI scripts (not importable library modules):
 #   json_extract -- run via: python .claude/helpers/json_extract.py <file> <key>

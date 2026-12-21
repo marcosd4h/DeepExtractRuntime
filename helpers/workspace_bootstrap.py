@@ -43,6 +43,9 @@ def complete_step(
     Use when a script has produced full_data and summary_data and
     wants to persist them per the workspace handoff contract.
 
+    Also signals the shared bootstrap atexit handler (if active) not to
+    overwrite results.json with stdout-capture data.
+
     Args:
         run_dir: Workspace run directory
         step_name: Step identifier
@@ -55,4 +58,11 @@ def complete_step(
     """
     paths = write_results(run_dir, step_name, full_data, summary_data)
     update_manifest(run_dir, step_name, status, paths["summary_path"])
+
+    try:
+        from skills._shared._workspace import mark_results_written
+        mark_results_written(paths.get("results_path"))
+    except ImportError:
+        pass
+
     return paths

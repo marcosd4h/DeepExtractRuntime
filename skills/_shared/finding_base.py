@@ -26,6 +26,7 @@ from helpers import (
     open_individual_analysis_db,
     parse_json_safe,
 )
+from helpers.individual_analysis_db.records import is_json_sentinel_dict
 from helpers.batch_operations import (
     load_function_record as _base_load_function_record,
     load_all_functions_slim as _base_load_all_functions_slim,
@@ -82,7 +83,7 @@ def load_exports(db_path: str) -> list[dict[str, Any]]:
                 if fi and fi.exports:
                     exports = parse_json_safe(fi.exports)
                     if isinstance(exports, list):
-                        return exports
+                        return [e for e in exports if not is_json_sentinel_dict(e)]
     except Exception as exc:
         log_warning(f"Could not load exports from {db_path}: {exc}", "DB_ERROR")
     return []

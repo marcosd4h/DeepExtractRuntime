@@ -89,6 +89,11 @@ python .claude/helpers/qa_runner.py
 | `<db:clusapi>` | `extracted_dbs/clusapi_dll_11dbc777c0.db` |
 | `<mod:srvsvc>` | `srvsvc.dll` (resolved only when `srvsvc` DB is present; auto-skipped otherwise) |
 | `<mod:any>` | Any available extracted module filename in the workspace (used for module-agnostic pipeline tests) |
+| `<db:small>` | Smallest non-empty analysis DB with functions in the workspace (module-agnostic fast smoke tests) |
+| `<fn:small>` | First deterministic function name from `<db:small>` (resolved read-only at runtime) |
+| `<db:com>` | Smallest workspace analysis DB hosting a registered COM server (auto-skipped if none in workspace) |
+| `<db:rpc>` | Smallest workspace analysis DB hosting a registered RPC interface (auto-skipped if none in workspace) |
+| `<db:winrt>` | Smallest workspace analysis DB hosting a registered WinRT server (auto-skipped if none in workspace) |
 | `<uuid>` | Substitute a real RPC interface UUID from `/rpc srvsvc.dll` output |
 | `<run_id>` | Substitute a real run ID from `/runs` output |
 | `<path>` | Substitute the actual filesystem path produced by a prior step |
@@ -3406,6 +3411,162 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Flags-Tested**: --system-wide, --top, --json
 - **Protocol**: none
 
+### TEST-SKILL-130: build_com_threat_model
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: com-security-audit/build_com_threat_model.py
+- **Target-Module**: <db:com>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/com-security-audit/scripts/build_com_threat_model.py <db:com> --json`
+- **Expected**: JSON with status ok containing COM threat model groups and risk summary
+- **Validates**: COM security audit threat model generation
+- **Flags-Tested**: --json
+- **Protocol**: none
+
+### TEST-SKILL-131: prepare_com_audit_context
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: com-security-audit/prepare_com_audit_context.py
+- **Target-Module**: <db:com>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/com-security-audit/scripts/prepare_com_audit_context.py <db:com> --depth 2 --json`
+- **Expected**: JSON with status ok containing per-group COM callgraph context
+- **Validates**: COM security audit context preparation
+- **Flags-Tested**: --depth, --json
+- **Protocol**: none
+
+### TEST-SKILL-132: build_rpc_threat_model
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: rpc-security-audit/build_rpc_threat_model.py
+- **Target-Module**: <db:rpc>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/rpc-security-audit/scripts/build_rpc_threat_model.py <db:rpc> --json`
+- **Expected**: JSON with status ok containing RPC threat model interfaces and risk summary
+- **Validates**: RPC security audit threat model generation
+- **Flags-Tested**: --json
+- **Protocol**: none
+
+### TEST-SKILL-133: prepare_rpc_audit_context
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: rpc-security-audit/prepare_rpc_audit_context.py
+- **Target-Module**: <db:rpc>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/rpc-security-audit/scripts/prepare_rpc_audit_context.py <db:rpc> --depth 2 --json`
+- **Expected**: JSON with status ok containing per-group RPC callgraph context
+- **Validates**: RPC security audit context preparation
+- **Flags-Tested**: --depth, --json
+- **Protocol**: none
+
+### TEST-SKILL-134: build_winrt_threat_model
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: winrt-security-audit/build_winrt_threat_model.py
+- **Target-Module**: <db:winrt>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/winrt-security-audit/scripts/build_winrt_threat_model.py <db:winrt> --json`
+- **Expected**: JSON with status ok containing WinRT threat model classes and risk summary
+- **Validates**: WinRT security audit threat model generation
+- **Flags-Tested**: --json
+- **Protocol**: none
+
+### TEST-SKILL-135: prepare_winrt_audit_context
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: winrt-security-audit/prepare_winrt_audit_context.py
+- **Target-Module**: <db:winrt>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/winrt-security-audit/scripts/prepare_winrt_audit_context.py <db:winrt> --depth 2 --json`
+- **Expected**: JSON with status ok containing per-group WinRT callgraph context
+- **Validates**: WinRT security audit context preparation
+- **Flags-Tested**: --depth, --json
+- **Protocol**: none
+
+### TEST-SKILL-136: build_dispatch_threat_model
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: dispatch-table-audit/build_dispatch_threat_model.py
+- **Target-Module**: <db:small>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/dispatch-table-audit/scripts/build_dispatch_threat_model.py <db:small> --json`
+- **Expected**: JSON with status ok containing discovered dispatch tables and threat model summary
+- **Validates**: Dispatch table threat model generation
+- **Flags-Tested**: --json
+- **Protocol**: none
+
+### TEST-SKILL-137: prepare_dispatch_audit_context
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: dispatch-table-audit/prepare_dispatch_audit_context.py
+- **Target-Module**: <db:small>
+- **Target-Function**: <fn:small>
+- **Command**: `python .claude/skills/dispatch-table-audit/scripts/prepare_dispatch_audit_context.py <db:small> --from-function <fn:small> --depth 2 --json`
+- **Expected**: JSON with status ok containing dispatch audit context result, or NO_DATA when the target function has no dispatch tables
+- **Validates**: Dispatch table audit context preparation
+- **Flags-Tested**: --from-function, --depth, --json
+- **Protocol**: none
+
+### TEST-SKILL-138: workspace-lookup list tools
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: workspace-lookup/run_lookup.py
+- **Target-Module**: N/A
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/workspace-lookup/scripts/run_lookup.py --list-tools --json`
+- **Expected**: JSON with status ok listing discovered workspace lookup tools
+- **Validates**: Workspace lookup tool discovery (read-only)
+- **Flags-Tested**: --list-tools, --json
+- **Protocol**: none
+
+### TEST-SKILL-139: workspace-agents-md dry-run preview
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: workspace-agents-md/build_agents_md.py
+- **Target-Module**: N/A
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/workspace-agents-md/scripts/build_agents_md.py --dry-run --json`
+- **Expected**: JSON with status ok rendering AGENTS.md inventory without modifying disk
+- **Validates**: Non-mutating workspace AGENTS.md generation preview
+- **Flags-Tested**: --dry-run, --json
+- **Protocol**: none
+
+### TEST-SKILL-140: workflow-artifacts catalog
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: workflow-artifacts/query_artifacts.py
+- **Target-Module**: N/A
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/workflow-artifacts/scripts/query_artifacts.py catalog --json`
+- **Expected**: JSON with status ok containing per-store workflow artifact counts
+- **Validates**: Read-only workflow artifact cataloging
+- **Flags-Tested**: catalog, --json
+- **Protocol**: none
+
+### TEST-SKILL-141: reconstruct-types baseline header discovery
+
+- **Category**: skill-script
+- **Component**: skill-script
+- **Component-Name**: reconstruct-types/generate_header.py
+- **Target-Module**: <db:small>
+- **Target-Function**: N/A
+- **Command**: `python .claude/skills/reconstruct-types/scripts/generate_header.py <db:small> --all --discover-baseline-headers --json`
+- **Expected**: JSON with status ok containing reconstructed header output with baseline header deduplication
+- **Validates**: Workspace baseline header discovery in reconstruct-types
+- **Flags-Tested**: --all, --discover-baseline-headers, --json
+- **Protocol**: none
+
 ---
 
 ## Section 11: Agent Entry Script Tests
@@ -4386,6 +4547,45 @@ output directory. Repeat until the suite reports 0 failures and 0 warnings.
 - **Expected**: JSON with status ok containing workspace health summary
 - **Validates**: Standalone health_check.py CLI with --json output
 - **Flags-Tested**: --quick, --json
+- **Protocol**: none
+
+### TEST-INFRA-023: Field lifecycle tracer CLI
+
+- **Category**: infrastructure
+- **Component**: infrastructure
+- **Component-Name**: field_lifecycle_tracer.py
+- **Target-Module**: <db:small>
+- **Target-Function**: N/A
+- **Command**: `python .claude/helpers/field_lifecycle_tracer.py <db:small> --field-offset 0x10 --json`
+- **Expected**: JSON with status ok containing module-wide field writer, reader, and nuller summary
+- **Validates**: Standalone field_lifecycle_tracer.py CLI with --json output
+- **Flags-Tested**: --field-offset, --json
+- **Protocol**: none
+
+### TEST-INFRA-024: Data flow tracer CLI
+
+- **Category**: infrastructure
+- **Component**: infrastructure
+- **Component-Name**: data_flow_tracer.py
+- **Target-Module**: <db:small>
+- **Target-Function**: <fn:small>
+- **Command**: `python .claude/helpers/data_flow_tracer.py <db:small> --function <fn:small> --field-offset 0x10 --json`
+- **Expected**: JSON with status ok containing function-scoped field lifecycle trace
+- **Validates**: Standalone data_flow_tracer.py CLI with --json output
+- **Flags-Tested**: --function, --field-offset, --json
+- **Protocol**: none
+
+### TEST-INFRA-025: Large file write helper staging-dir probe
+
+- **Category**: infrastructure
+- **Component**: infrastructure
+- **Component-Name**: write_large_file.py
+- **Target-Module**: N/A
+- **Target-Function**: N/A
+- **Command**: `python .claude/helpers/write_large_file.py --path .claude/workspace/_qa_probe.tmp --print-staging-dir --json`
+- **Expected**: JSON with status ok reporting deterministic staging directory without mutating disk
+- **Validates**: Standalone write_large_file.py CLI path confinement and staging-dir resolution
+- **Flags-Tested**: --path, --print-staging-dir, --json
 - **Protocol**: none
 
 ---

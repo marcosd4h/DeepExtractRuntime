@@ -251,8 +251,24 @@ _COMMAND_REQUIREMENTS: dict[str, dict] = {
         "requires": ["module"],
         "moduleless_modes": {"workspace", "surface", "privesc"},
     },
+    "com-audit": {"requires": ["module"], "optional": ["function", "depth"]},
+    "rpc-audit": {"requires": ["module"], "optional": ["function", "depth"]},
+    "winrt-audit": {"requires": ["module"], "optional": ["function", "depth"]},
+    "dispatch-audit": {"requires": ["module"], "optional": ["depth"]},
     "prioritize": {"requires": []},
     "pipeline": {"requires": []},
+    "lookup": {
+        "requires": [],
+        "optional": ["tool", "workspace", "list-tools", "timeout", "json"],
+    },
+    "build-agents-md": {
+        "requires": [],
+        "optional": ["dry-run", "write", "check", "force", "workspace", "output", "json"],
+    },
+    "workflow-artifacts": {
+        "requires": [],
+        "optional": ["subcommand", "function", "finding-id", "verdict", "bug-class", "store", "limit", "root", "json"],
+    },
 }
 
 

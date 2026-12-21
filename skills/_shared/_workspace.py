@@ -128,9 +128,12 @@ class _BootstrapState:
     stdout_buffer: Optional[io.StringIO] = None
     original_stdout: Optional[Any] = None
     original_stderr: Optional[Any] = None
+    process_stdout: Optional[Any] = None
     exit_code: Any = None
     uncaught_exception: Optional[tuple[str, str]] = None
     finalized: bool = False
+    results_written_externally: bool = False
+    external_results_path: Optional[str] = None
     started_at: datetime = field(default_factory=_utc_now)
 
     def activate(self, workspace_dir: str, workspace_step: Optional[str]) -> None:
@@ -140,7 +143,7 @@ class _BootstrapState:
         self.workspace_dir = _normalize_run_dir(workspace_dir)
         self.workspace_step = workspace_step
         self.stdout_buffer = io.StringIO()
-        self.original_stdout = sys.stdout
+        self.original_stdout = self.process_stdout or sys.__stdout__
         self.original_stderr = sys.stderr
         self.started_at = _utc_now()
         sys.stdout = self.stdout_buffer
@@ -241,15 +244,33 @@ class _BootstrapState:
         elif self.exit_code not in (None, 0):
             summary_data["exit_code"] = self.exit_code
 
-        try:
-            paths = write_results(
-                run_dir=self.workspace_dir,
-                step_name=step_name,
-                full_data=full_data,
-                summary_data=summary_data,
-            )
-        except (OSError, PermissionError):
-            paths = {"summary_path": "", "results_path": ""}
+        if self.results_written_externally:
+            # complete_step() already wrote full data to results.json;
+            # only update summary.json and manifest without overwriting.
+            sp = _step_dir(self.workspace_dir, step_name)
+            sp.mkdir(parents=True, exist_ok=True)
+            summary_file = sp / _SUMMARY_FILE
+            _json_dump(summary_file, summary_data)
+            external = self.external_results_path
+            alias_results = sp / _RESULTS_FILE
+            if external and Path(external).is_file():
+                results_path = str(Path(external))
+            else:
+                results_path = str(alias_results)
+            paths = {
+                "summary_path": str(summary_file),
+                "results_path": results_path,
+            }
+        else:
+            try:
+                paths = write_results(
+                    run_dir=self.workspace_dir,
+                    step_name=step_name,
+                    full_data=full_data,
+                    summary_data=summary_data,
+                )
+            except (OSError, PermissionError):
+                paths = {"summary_path": "", "results_path": ""}
 
         try:
             update_manifest(
@@ -327,9 +348,17 @@ def bootstrap_workspace_handoff(
             runtime_script = Path(sys.argv[0]).resolve()
         except OSError:
             runtime_script = None
+    process_stdout = sys.stdout
+    try:
+        if process_stdout is None or isinstance(process_stdout, io.StringIO):
+            process_stdout = sys.__stdout__
+    except Exception:
+        process_stdout = sys.__stdout__
+
     _BOOTSTRAP_STATE = _BootstrapState(
         script_path=runtime_script or Path(script_file).resolve(),
         workspace_root=_coerce_path(workspace_root),
+        process_stdout=process_stdout,
     )
 
     argparse.ArgumentParser.parse_args = _patched_parse_args  # type: ignore[assignment]
@@ -340,3 +369,24 @@ def bootstrap_workspace_handoff(
 
 
 install_workspace_bootstrap = bootstrap_workspace_handoff
+
+
+def ensure_bootstrap_stdout_active() -> None:
+    """Re-bind ``sys.stdout`` to the bootstrap capture buffer if needed."""
+    state = _BOOTSTRAP_STATE
+    if state is None or not state.enabled or state.stdout_buffer is None:
+        return
+    if sys.stdout is not state.stdout_buffer:
+        sys.stdout = state.stdout_buffer
+
+
+def mark_results_written(results_path: str | None = None) -> None:
+    """Signal that results.json was written externally (e.g. by complete_step).
+
+    When set, the atexit finalize() will only update summary.json and
+    the manifest, avoiding an overwrite of the full results payload.
+    """
+    if _BOOTSTRAP_STATE is not None:
+        _BOOTSTRAP_STATE.results_written_externally = True
+        if results_path:
+            _BOOTSTRAP_STATE.external_results_path = str(results_path)

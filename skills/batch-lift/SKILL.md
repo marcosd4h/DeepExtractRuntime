@@ -18,13 +18,13 @@ This skill orchestrates **batch lifting** by:
 3. Determining **dependency order** (lift callees before callers)
 4. Generating a single cohesive `.cpp` output with constants, structs, and functions
 
-**Builds on**: [decompiled-code-extractor](../decompiled-code-extractor/SKILL.md) (function data extraction), [code-lifting](../code-lifting/SKILL.md) (per-function lifting workflow), [callgraph-tracer](../callgraph-tracer/SKILL.md) (call chain discovery), [reconstruct-types](../reconstruct-types/SKILL.md) (struct scanning).
+**Builds on**: [decompiled-code-extractor](../decompiled-code-extractor/SKILL.md) (function data extraction), [code-lifter](../../agents/code-lifter.md) (per-function lifting workflow), [callgraph-tracer](../callgraph-tracer/SKILL.md) (call chain discovery), [reconstruct-types](../reconstruct-types/SKILL.md) (struct scanning).
 
 **This is NOT security analysis.** The goal is faithful, readable code reconstruction.
 
 ## When NOT to Use
 
-- Lifting a single function in isolation -- use **code-lifting** or the **code-lifter** agent
+- Lifting a single function in isolation -- use the **code-lifter** agent
 - Vulnerability scanning or security analysis of functions -- use **ai-memory-corruption-scanner** or **ai-logic-scanner**
 - Understanding what a function does without rewriting it -- use **re-analyst** or `/explain`
 - Reconstructing types without lifting code -- use **reconstruct-types**
@@ -186,7 +186,7 @@ python .claude/skills/reconstruct-types/scripts/scan_struct_fields.py <db_path> 
 - Check the lift order -- constructors/destructors should come first
 - Identify functions without decompiled code (mark as skip)
 
-**Step 5**: Lift each function following the [code-lifting](../code-lifting/SKILL.md) workflow (Steps 2-10), but with these batch-specific additions:
+**Step 5**: Lift each function following the [code-lifter](../../agents/code-lifter.md) workflow, with these batch-specific additions:
 
 - **Use the shared struct definition** for all pointer arithmetic conversion
 - **Update the struct** as new fields are discovered during each function's lift
@@ -343,7 +343,7 @@ HRESULT CSecurityDescriptor::SetDacl(PACL pDacl, BOOL bDefaulted) { ... }
 
 ## Batch-Specific Lifting Rules
 
-In addition to the [code-lifting](../code-lifting/SKILL.md) rules:
+In addition to the [code-lifter](../../agents/code-lifter.md) rules:
 
 1. **Shared struct definition**: All functions in the batch use the SAME struct. Update it as fields are discovered but keep all functions consistent.
 
@@ -386,7 +386,7 @@ For programmatic use without skill scripts:
 
 ## Additional Resources
 
-- For individual function lifting workflow, see [code-lifting](../code-lifting/SKILL.md)
+- For individual function lifting workflow, see [code-lifter](../../agents/code-lifter.md)
 - For call graph analysis and chain tracing, see [callgraph-tracer](../callgraph-tracer/SKILL.md)
 - For deep struct/class reconstruction, see [reconstruct-types](../reconstruct-types/SKILL.md)
 - For detailed technical reference, see [reference.md](reference.md)

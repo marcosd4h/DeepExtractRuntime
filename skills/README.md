@@ -35,6 +35,13 @@ arguments, dependencies, and caching contracts for each skill.
 | [rpc-interface-analysis](#rpc-interface-analysis) | security | Analyze RPC interfaces: enumerate UUIDs, map attack surface, audit security, trace chains, find clients, build topology, blast-radius, query stubs | 6 | No | decompiled-code-extractor, map-attack-surface, callgraph-tracer |
 | [winrt-interface-analysis](#winrt-interface-analysis) | security | Analyze WinRT servers: enumerate classes, map privilege-boundary surface, audit security, classify methods, find EoP | 6 | No | decompiled-code-extractor, map-attack-surface |
 | [com-interface-analysis](#com-interface-analysis) | security | Analyze COM servers: enumerate CLSIDs, map privilege-boundary surface, audit security (permissions, elevation, DCOM), classify methods, find EoP/UAC bypass | 6 | No | decompiled-code-extractor, map-attack-surface |
+| [com-security-audit](#com-security-audit) | security | AI-driven COM interface security audit: group methods by risk tier, build per-group callgraphs, launch joined foreground adversarial analysis | 3 | No | decompiled-code-extractor, map-attack-surface, com-interface-analysis, callgraph-tracer |
+| [rpc-security-audit](#rpc-security-audit) | security | AI-driven RPC interface security audit: group methods by auth level, build per-group callgraphs, launch joined foreground adversarial analysis | 4 | No | decompiled-code-extractor, map-attack-surface, rpc-interface-analysis, callgraph-tracer |
+| [winrt-security-audit](#winrt-security-audit) | security | AI-driven WinRT interface security audit: group methods by trust boundary, build per-group callgraphs, launch joined foreground adversarial analysis | 3 | No | decompiled-code-extractor, map-attack-surface, winrt-interface-analysis, callgraph-tracer |
+| [dispatch-table-audit](#dispatch-table-audit) | security | AI-driven dispatch table security audit: discover function-pointer tables, group handlers, build per-table callgraphs with synthetic dispatch edges | 2 | No | decompiled-code-extractor, map-attack-surface, callgraph-tracer |
+| [workspace-lookup](#workspace-lookup) | analysis | Discover and invoke workspace-local offline identifier lookup CLIs with normalized JSON output | 1 | No | -- |
+| [workspace-agents-md](#workspace-agents-md) | meta | Generate or refresh a workspace-root AGENTS.md context guide from workspace contents | 1 | No | -- |
+| [workflow-artifacts](#workflow-artifacts) | analysis | Search and traverse scanner reports, finding ledgers, validation records, and workspace runs | 1 | No | -- |
 
 ---
 
@@ -522,6 +529,102 @@ module hosts, `map_com_surface.py --system-wide --tier critical` to find
 the highest-risk servers, `find_com_privesc.py --include-uac --top 20`
 to identify EoP and UAC bypass targets, and `audit_com_security.py
 <clsid>` for a detailed security review of a specific COM server.
+
+#### com-security-audit
+
+AI-driven COM interface security audit. Groups COM server methods by risk
+tier, builds per-group callgraphs, and prepares structured audit context for
+joined foreground adversarial analysis and skeptic verification.
+
+**Key scripts:** `build_com_threat_model.py` (COM threat model and risk-tier
+grouping), `prepare_com_audit_context.py` (per-group callgraph and preloaded
+code context), `_security_analysis.py` (shared internal COM audit helpers).
+
+**Typical use:** Invoked via `/com-audit <module>` to run systematic security
+audits across a module's exposed COM interfaces.
+
+#### rpc-security-audit
+
+AI-driven RPC interface security audit. Groups RPC server methods by
+authentication level and security callback policy, builds per-group callgraphs,
+and prepares structured audit context for adversarial analysis.
+
+**Key scripts:** `build_rpc_threat_model.py` (RPC threat model and auth-level
+grouping), `prepare_rpc_audit_context.py` (per-group callgraph and preloaded
+code context), `_security_analysis.py` (shared internal RPC audit helpers),
+`_callback_decode.py` (decode RPC security callback opnum-range policies).
+
+**Typical use:** Invoked via `/rpc-audit <module>` to audit RPC server stubs
+and callback access controls.
+
+#### winrt-security-audit
+
+AI-driven WinRT interface security audit. Groups WinRT server methods by trust
+boundary and activation context, builds per-group callgraphs, and prepares
+structured audit context for adversarial analysis.
+
+**Key scripts:** `build_winrt_threat_model.py` (WinRT threat model and
+trust-boundary grouping), `prepare_winrt_audit_context.py` (per-group callgraph
+and preloaded code context), `_security_analysis.py` (shared internal WinRT
+audit helpers).
+
+**Typical use:** Invoked via `/winrt-audit <module>` to audit WinRT runtime
+classes and privilege boundaries.
+
+#### dispatch-table-audit
+
+AI-driven dispatch table security audit. Discovers function-pointer dispatch
+tables (IOCTL tables, handler arrays, callback registries), builds per-table
+callgraphs with synthetic dispatch edges, and prepares structured audit context
+for adversarial analysis.
+
+**Key scripts:** `build_dispatch_threat_model.py` (discover dispatch tables and
+group handler families), `prepare_dispatch_audit_context.py` (per-table
+callgraph and preloaded code context).
+
+**Typical use:** Invoked via `/dispatch-audit <module>` to audit indirect
+handler tables and dispatch routines.
+
+### Workspace Productivity & Meta
+
+#### workspace-lookup
+
+Workspace-agnostic wrapper around offline diagnostic lookup CLIs located under
+`<workspace_root>/tools/*/scripts/*_lookup.py`. Discovers available tools via
+`--list-tools`, forwards tool-specific flags verbatim with `shell=False`, and
+normalizes `--json` output through `emit_json()` with a top-level `"status"`
+key.
+
+**Key scripts:** `run_lookup.py` (`--list-tools`, `--tool`, `--workspace`,
+`--timeout`, `--json`).
+
+**Typical use:** Invoked via `/lookup` to decode workspace-specific IOCTLs,
+status codes, pool tags, or subsystem constants without scanning SQLite DBs.
+
+#### workspace-agents-md
+
+Deterministically scans a DeepExtractIDA workspace root (`extracted_code/`,
+`extracted_dbs/`, `docs/`, `reports/`, `work/findings/`, `tools/`, `idb_cache/`)
+and renders a compact `<workspace_root>/AGENTS.md` context guide while
+preserving user notes inside `<!-- CUSTOM:START --> ... <!-- CUSTOM:END -->`.
+
+**Key scripts:** `build_agents_md.py` (`--dry-run`, `--write`, `--check`,
+`--force`, `--workspace`, `--output`, `--json`).
+
+**Typical use:** Invoked via `/build-agents-md` to onboard or refresh a
+workspace context guide for coordinators and spawned subagents.
+
+#### workflow-artifacts
+
+Read-only search and traversal index over durable workflow artifacts (`reports/`,
+`work/findings/`, `work/failure_mode_database.jsonl`,
+`work/runtime_observations.jsonl`, and `.claude/workspace/<run>/`). Normalizes
+findings, ledgers, and verdicts into compact records.
+
+**Key scripts:** `query_artifacts.py` (`catalog`, `search`, `show`, `--json`).
+
+**Typical use:** Invoked via `/workflow-artifacts` to locate prior scanner
+reports, finding ledgers, or verdicts before launching new sweeps.
 
 ---
 

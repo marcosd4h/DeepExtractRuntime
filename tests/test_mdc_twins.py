@@ -39,11 +39,15 @@ EXPECTED_GLOBAL_RULES = frozenset(
     {
         "agent-tool-guardrails",
         "ai-scanner-orchestration",
+        "assembly-verify-security-constants",
         "cache-conventions",
+        "coordinator-context-usage-discipline",
         "error-handling-convention",
         "grind-loop-protocol",
+        "implementation-protocol",
         "json-output-convention",
         "missing-dependency-handling",
+        "reachability-trap-taxonomy",
         "workspace-layout",
         "workspace-pattern",
     }
@@ -51,7 +55,12 @@ EXPECTED_GLOBAL_RULES = frozenset(
 EXPECTED_GLOBBED_RULES = frozenset(
     {
         "call-discovery-convention",
+        "module-role-verification",
+        "premise-verification",
+        "runtime-authoring-discipline",
         "script-invocation-guide",
+        "self-improvement-protocol",
+        "trigger-reachability-hard-gate",
     }
 )
 BLOCK_SCALAR_MARKERS = frozenset({">", ">-", ">+", "|", "|-", "|+"})
@@ -502,7 +511,7 @@ def test_every_rule_has_valid_option2_twin_and_identical_body():
     assert MDC is not None
     md_files = _rule_md_files()
     mdc_files = _rule_mdc_files(MDC)
-    assert len(md_files) == 11, f"expected 11 rules/*.md files, found {len(md_files)}"
+    assert len(md_files) == 20, f"expected 20 rules/*.md files, found {len(md_files)}"
 
     md_by_stem = {p.stem: p for p in md_files}
     mdc_by_stem = {p.stem: p for p in mdc_files}

@@ -67,6 +67,16 @@ report it.
 |--------|---------|
 | `.claude/skills/map-attack-surface/scripts/discover_entrypoints.py <db_path> --json` | All entry points with RPC/COM/export metadata |
 
+### Verification & Output Helpers
+
+| Script / Helper | Purpose |
+|-----------------|---------|
+| `.claude/helpers/data_flow_tracer.py <db_path> --function "<name>" --field-offset <offset> --json` | Trace struct field allocation, writes, reads, and frees across function boundaries via assembly `[reg+offset]` analysis |
+| `.claude/helpers/field_lifecycle_tracer.py <db_path> --field-offset <offset> --json` | Module-wide scan for ALL writers, readers, and nullers of `[reg+offset]` to verify pointer lifetime, UAF persistence, or downstream consumption |
+| `.claude/helpers/assembly_citation.py` | Shared assembly citation verifier (`instruction_in_assembly`, `normalize_hex_variants`) validating verbatim `assembly_confirmation` citations against `assembly_code` |
+| `.claude/helpers/write_large_file.py --path <output_path> --print-staging-dir --json` | Stage base64 chunks and atomically finalize large scan outputs (`--parts-dir <dir> --total <N> --finalize --json`) without payload truncation |
+| `.claude/helpers/scratchpad.py` | Session-correlated grind-loop scratchpad lifecycle (`create_scratchpad`, `update_scratchpad`, `close_scratchpad`) |
+
 ## Workflow
 
 ### Stage 1: Read Context
@@ -221,6 +231,30 @@ demand. Focus on where tainted values reach:
 Only report findings where all 4 criteria are satisfied. Drop any finding
 where the taint path is speculative, validation checks adequately guard the
 sink, the path is unreachable, or no concrete exploitation primitive exists.
+
+**Mandatory Verification & Discipline Gates:**
+
+Apply these workspace rules and deterministic helpers before emitting any finding:
+
+- **Assembly verification of security constants & widths** (`.claude/rules/assembly-verify-security-constants.md`):
+  Verify signedness (`ja`/`jb` vs `jg`/`jl`), zero/sign extension (`movzx`/`movsxd`),
+  buffer sizes, and overflow guards directly in `assembly_code`. Every
+  `evidence.assembly_confirmation` instruction must match verbatim under
+  `.claude/helpers/assembly_citation.py` (`instruction_in_assembly`).
+- **Premise verification & field lifecycle** (`.claude/rules/premise-verification.md`):
+  Before reporting a UAF, stale pointer, or struct-field corruption finding,
+  verify object/field allocation, read, write, and NULL-reset sites using
+  `.claude/helpers/data_flow_tracer.py` and `.claude/helpers/field_lifecycle_tracer.py`.
+  A write-only field with zero readers is not an exploitable corruption primitive.
+- **Reachability traps & hard gate** (`.claude/rules/reachability-trap-taxonomy.md`,
+  `.claude/rules/trigger-reachability-hard-gate.md`):
+  Eliminate reachability traps (caller-enforced length clamps, unreachable error
+  branches, mutually exclusive predicates) and enforce the trigger-reachability
+  hard gate on every candidate.
+- **Large outputs & scratchpads**:
+  When writing large JSON finding bundles, stage and finalize via
+  `.claude/helpers/write_large_file.py`. When running multi-step grind-loop
+  scans, track progress with `.claude/helpers/scratchpad.py`.
 
 **Type-Specific Specialist Follow-ups** (within the same conversation):
 
